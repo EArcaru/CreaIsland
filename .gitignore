@@ -1,0 +1,5 @@
+# Logs y configuracion local de CreaIsland
+*.log
+startup.log
+last_error.log
+config.json
