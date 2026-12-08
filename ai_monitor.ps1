@@ -1560,6 +1560,7 @@ $script:HwPollScript = {
                             [void][System.Reflection.Assembly]::LoadFrom($dllPath)
                             $comp = New-Object LibreHardwareMonitor.Hardware.Computer
                             $comp.IsCpuEnabled = $true
+                            $comp.IsMotherboardEnabled = $true
                             $comp.Open()
                             $script:LhmComputer = $comp
                         }
@@ -1567,9 +1568,11 @@ $script:HwPollScript = {
                             $diagMethod = 'LHM'
                             $coreSum = 0.0
                             $coreCnt = 0
+                            $mbCpuTemp = $null
                             foreach ($hw in $script:LhmComputer.Hardware) {
-                                if ($hw.HardwareType.ToString() -ne 'Cpu') { continue }
-                                $diagHw = [string]$hw.Name
+                                $ht = $hw.HardwareType.ToString()
+                                if ($ht -ne 'Cpu' -and $ht -ne 'Motherboard') { continue }
+                                if ($ht -eq 'Cpu') { $diagHw = [string]$hw.Name }
                                 $hw.Update()
                                 $allSensors = @()
                                 if ($hw.Sensors) { $allSensors += $hw.Sensors }
@@ -1582,16 +1585,22 @@ $script:HwPollScript = {
                                 foreach ($s in $allSensors) {
                                     if ($s.SensorType.ToString() -ne 'Temperature' -or $null -eq $s.Value) { continue }
                                     $v = [double]$s.Value
-                                    $diagSensors += "$($s.Name)=$([Math]::Round($v,1))"
-                                    if ($v -le 0 -or $v -ge 125) { continue }
-                                    if ([string]$s.Name -match '(?i)core\s*\(tctl|tctl|tdie|cpu package|package') {
-                                        $temp = [int][Math]::Round($v)
-                                        Write-CpuDiagOnce "Admin=$isAdmin Method=LHM HW='$diagHw' Sensors=[$($diagSensors -join '; ')] Result=$temp"
-                                        return $temp
-                                    }
-                                    if ($v -gt 10) {
-                                        $coreSum += $v
-                                        $coreCnt++
+                                    if ($ht -eq 'Cpu') {
+                                        $diagSensors += "$($s.Name)=$([Math]::Round($v,1))"
+                                        if ($v -le 0 -or $v -ge 125) { continue }
+                                        if ([string]$s.Name -match '(?i)core\s*\(tctl|tctl|tdie|cpu package|package') {
+                                            $temp = [int][Math]::Round($v)
+                                            Write-CpuDiagOnce "Admin=$isAdmin Method=LHM HW='$diagHw' Sensors=[$($diagSensors -join '; ')] Result=$temp"
+                                            return $temp
+                                        }
+                                        if ($v -gt 10) {
+                                            $coreSum += $v
+                                            $coreCnt++
+                                        }
+                                    } elseif ($ht -eq 'Motherboard' -and $v -gt 10 -and $v -lt 125) {
+                                        if ([string]$s.Name -match '(?i)\bcpu\b' -and $null -eq $mbCpuTemp) {
+                                            $mbCpuTemp = [int][Math]::Round($v)
+                                        }
                                     }
                                 }
                             }
@@ -1599,6 +1608,14 @@ $script:HwPollScript = {
                                 $temp = [int][Math]::Round($coreSum / $coreCnt)
                                 Write-CpuDiagOnce "Admin=$isAdmin Method=LHM-Avg HW='$diagHw' Sensors=[$($diagSensors -join '; ')] Result=$temp"
                                 return $temp
+                            }
+                            if ($null -ne $mbCpuTemp) {
+                                Write-CpuDiagOnce "Admin=$isAdmin Method=LHM-MB HW='$diagHw' Result=$mbCpuTemp"
+                                return $mbCpuTemp
+                            }
+                            $pawnOk = $null -ne (Get-Service -Name 'PawnIO' -ErrorAction SilentlyContinue)
+                            if (-not $pawnOk) {
+                                $diagErr = 'Driver PawnIO no instalado (requerido por LHM 0.9.6 con HVCI; ejecuta Instalar.bat como Admin)'
                             }
                         }
                     } catch {

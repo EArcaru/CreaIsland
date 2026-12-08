@@ -58,6 +58,20 @@ if exist "%SRC%libs" (
     powershell -NoProfile -ExecutionPolicy Bypass -Command "Copy-Item -Path '%SRC%libs\*' -Destination '%DEST%\libs\' -Recurse -Force -ErrorAction SilentlyContinue; Get-ChildItem -Path '%DEST%\libs' -Filter '*.dll' -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue" >nul 2>&1
 )
 
+:: Si corre elevado, asegurar driver firmado PawnIO (requerido por LibreHardwareMonitor 0.9.6 en Windows 11 con HVCI)
+if "%RL%"=="HIGHEST" (
+    sc query PawnIO >nul 2>&1
+    if errorlevel 1 (
+        echo Instalando driver firmado PawnIO ^(lectura segura de temperatura de CPU en Windows 11^)...
+        winget install --id namazso.PawnIO --exact --silent --accept-package-agreements --accept-source-agreements >nul 2>&1
+        if not errorlevel 1 (
+            echo [OK] Driver PawnIO instalado correctamente.
+        ) else (
+            echo [INFO] No se pudo instalar PawnIO automaticamente via winget ^(opcional^).
+        )
+    )
+)
+
 :: Eliminar acceso directo antiguo en shell:startup para evitar doble arranque
 if exist "%LNK%" del /F /Q "%LNK%" >nul 2>&1
 
