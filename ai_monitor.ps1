@@ -160,6 +160,7 @@ public static class IslandWin32 {
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_SHOWWINDOW = 0x0040;
     private const int GWL_EXSTYLE = -20;
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -171,10 +172,11 @@ public static class IslandWin32 {
     private const int DWMWCP_DONOTROUND = 1;
     private const int DWMWA_BORDER_COLOR = 34;
     private const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
+    private static readonly uint OwnProcessId = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
 
     public static void AssertTopMost(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return;
-        SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
     public static void HideFromAltTab(IntPtr hWnd) {
@@ -200,6 +202,10 @@ public static class IslandWin32 {
         if (fg == GetShellWindow() || fg == GetDesktopWindow()) return false;
         if (!IsWindowVisible(fg) || IsIconic(fg)) return false;
 
+        uint fgPid = 0;
+        GetWindowThreadProcessId(fg, out fgPid);
+        if (fgPid == OwnProcessId) return false;
+
         int cloaked = 0;
         if (DwmGetWindowAttribute(fg, DWMWA_CLOAKED, out cloaked, Marshal.SizeOf(typeof(int))) == 0 && cloaked != 0) {
             return false;
@@ -211,10 +217,17 @@ public static class IslandWin32 {
         if (IgnoredClasses.Contains(cls)) return false;
 
         RECT r;
-        if (!GetWindowRect(fg, out r)) return false;
+        if (DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, out r, Marshal.SizeOf(typeof(RECT))) != 0) {
+            if (!GetWindowRect(fg, out r)) return false;
+        }
 
-        // Pantalla completa real: estrictamente por geometria (cubre el 100% del monitor con tolerancia de 2px, nunca por nombre de proceso)
-        return (r.Left <= monLeft + 2 && r.Top <= monTop + 2 && r.Right >= monRight - 2 && r.Bottom >= monBottom - 2);
+        int monW = monRight - monLeft;
+        int monH = monBottom - monTop;
+        int winW = r.Right - r.Left;
+        int winH = r.Bottom - r.Top;
+
+        // Condicion B: pantalla completa real (ancho y alto >= 100% del monitor, tolerancia 2px)
+        return (winW >= monW - 2 && winH >= monH - 2 && r.Left <= monLeft + 2 && r.Top <= monTop + 2);
     }
 
     public static void DisableDwmWindowChrome(IntPtr hWnd) {
@@ -265,6 +278,10 @@ public static class IslandWin32 {
         if (fg == GetShellWindow() || fg == GetDesktopWindow()) return false;
         if (!IsWindowVisible(fg) || IsIconic(fg)) return false;
 
+        uint fgPid = 0;
+        GetWindowThreadProcessId(fg, out fgPid);
+        if (fgPid == OwnProcessId) return false;
+
         int cloaked = 0;
         if (DwmGetWindowAttribute(fg, DWMWA_CLOAKED, out cloaked, Marshal.SizeOf(typeof(int))) == 0 && cloaked != 0) {
             return false;
@@ -293,23 +310,14 @@ public static class IslandWin32 {
             return false;
         }
 
-        // a) Ventana maximizada en este monitor
-        if (IsZoomed(fg)) {
-            int cx = (r.Left + r.Right) / 2;
-            int cy = (r.Top + r.Bottom) / 2;
-            if (cx >= monLeft && cx <= monRight && cy >= monTop && cy <= monBottom) {
-                return true;
-            }
-        }
-
-        // b) Ventana en modo ventana que invade fisicamente la franja superior de la isla (Top = 0..45px centrada)
+        // Condicion C: solo oculta si la ventana activa intercepta verticalmente la franja superior Y < 44px en el ancho centrado de la isla
         int zoneTop = monTop;
-        int zoneBottom = Math.Max(islandBottom, monTop + 45);
+        int zoneBottom = monTop + 44;
         if (r.Left < islandRight && r.Right > islandLeft && r.Top < zoneBottom && r.Bottom > zoneTop) {
             return true;
         }
 
-        // El area superior esta libre: mantener la isla visible
+        // Si el borde superior esta en Y >= 44px, la isla NO se oculta jamas
         return false;
     }
 
@@ -3675,10 +3683,25 @@ function Set-IslandAutoHidden {
     }
 }
 
+function Ensure-IslandTopMostVisible {
+    if ($window.Visibility -ne [System.Windows.Visibility]::Visible) {
+        $window.Visibility = [System.Windows.Visibility]::Visible
+    }
+    $wasHidden = $script:IsAutoHidden
+    Set-IslandAutoHidden -Hide $false
+    $window.Topmost = $true
+    if (-not $wasHidden -and $window.Opacity -lt 0.99) {
+        $window.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
+        $window.Opacity = 1.0
+    }
+    [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
+}
+
 $autoHideTimer = New-Object System.Windows.Threading.DispatcherTimer
 $autoHideTimer.Interval = [TimeSpan]::FromMilliseconds(80)
 $autoHideTimer.Add_Tick({
-    if ($script:UserHidden -or $window.Visibility -ne [System.Windows.Visibility]::Visible) { return }
+    # Condicion A: ocultado manual por el usuario desde el menu
+    if ($script:UserHidden) { return }
     if ($script:OwnHwnd -eq [IntPtr]::Zero) {
         try { $script:OwnHwnd = (New-Object System.Windows.Interop.WindowInteropHelper($window)).Handle } catch {}
     }
@@ -3702,7 +3725,7 @@ $autoHideTimer.Add_Tick({
         $centerPt = New-Object System.Drawing.Point([int](($iLeft + $iRight) / 2), [int][Math]::Max(0, $iTop + 10))
         $mon = [System.Windows.Forms.Screen]::FromPoint($centerPt).Bounds
 
-        # 1) Pantalla completa real (juegos, video F11): ocultar por completo y desactivar hover superior
+        # Condicion B: pantalla completa real (100% del monitor, bloquea hover)
         $isFullscreen = [IslandWin32]::IsForegroundFullscreen(
             $script:OwnHwnd,
             $mon.Left, $mon.Top, $mon.Right, $mon.Bottom
@@ -3713,16 +3736,14 @@ $autoHideTimer.Add_Tick({
             return
         }
 
-        # 2) Modo "Siempre visible (Fijo)": visible sobre escritorio, ventanas maximizadas y juegos en modo ventana
+        # Si AlwaysVisible esta activado: nunca se oculta (excepto Condicion A y B)
         if ($script:AlwaysVisible) {
             $script:HoverRevealed = $false
-            Set-IslandAutoHidden -Hide $false
-            $window.Topmost = $true
-            [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
+            Ensure-IslandTopMostVisible
             return
         }
 
-        # 3) Modo auto-ocultado inteligente (solo cuando "Siempre visible (Fijo)" esta desactivado)
+        # Condicion C: ocultado inteligente solo si la ventana activa invade Y < 44px en el ancho centrado
         $shouldHide = [IslandWin32]::ShouldAutoHide(
             $script:OwnHwnd,
             $mon.Left, $mon.Top, $mon.Right, $mon.Bottom,
@@ -3739,9 +3760,7 @@ $autoHideTimer.Add_Tick({
             if ($script:IsAutoHidden) {
                 if ($inTopStrip) {
                     $script:HoverRevealed = $true
-                    $window.Topmost = $true
-                    Set-IslandAutoHidden -Hide $false
-                    [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
+                    Ensure-IslandTopMostVisible
                 }
             } elseif ($script:HoverRevealed) {
                 $curHeightDip = if ($script:IsExpanded) { $script:CurrentExpandedHeight } else { $collapsedHeight }
@@ -3751,16 +3770,14 @@ $autoHideTimer.Add_Tick({
                     $script:HoverRevealed = $false
                     Set-IslandAutoHidden -Hide $true
                 } else {
-                    [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
+                    Ensure-IslandTopMostVisible
                 }
             } else {
                 Set-IslandAutoHidden -Hide $true
             }
         } else {
             $script:HoverRevealed = $false
-            $window.Topmost = $true
-            Set-IslandAutoHidden -Hide $false
-            [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
+            Ensure-IslandTopMostVisible
         }
     } catch {}
 })
