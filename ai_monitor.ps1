@@ -321,6 +321,25 @@ public static class IslandWin32 {
         return false;
     }
 
+    public static bool HasNonMinimizedWindow(uint targetPid) {
+        if (targetPid == 0) return false;
+        bool found = false;
+        EnumWindows((hWnd, lParam) => {
+            uint pid;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (pid != targetPid) return true;
+            if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+            RECT r;
+            if (!GetWindowRect(hWnd, out r)) return true;
+            if ((r.Right - r.Left) >= 200 && (r.Bottom - r.Top) >= 150) {
+                found = true;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
     public static string DetectBrowserMediaSource(string browserName) {
         if (string.IsNullOrEmpty(browserName)) return "";
         string targetProc = browserName.IndexOf("edge", StringComparison.OrdinalIgnoreCase) >= 0 ? "msedge"
@@ -521,8 +540,10 @@ public static class EtwFpsMonitor {
 
     private static readonly Guid DxgiProviderGuid = new Guid("CA11C036-0102-4A2D-A6AD-F03CFED5D3C9");
     private static readonly Guid D3d9ProviderGuid = new Guid("783ACA0A-790E-4D7F-8451-AA850511C6B9");
+    private static readonly Guid DwmCoreProviderGuid = new Guid("9E9BBA3C-2E38-40CB-99F4-9E8281425164");
     private static readonly int DxgiData1 = unchecked((int)0xCA11C036);
     private const int D3d9Data1 = 0x783ACA0A;
+    private static readonly int DwmCoreData1 = unchecked((int)0x9E9BBA3C);
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate void EventRecordCallbackDelegate(IntPtr eventRecord);
@@ -663,7 +684,7 @@ public static class EtwFpsMonitor {
     private static extern uint CloseTrace(ulong traceHandle);
 
     private static readonly object _lock = new object();
-    private static readonly Dictionary<uint, int> _pidFrames = new Dictionary<uint, int>();
+    private static readonly Dictionary<uint, Dictionary<int, int>> _pidEventFrames = new Dictionary<uint, Dictionary<int, int>>();
     private static readonly HashSet<string> _desktopClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
         "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "ApplicationManager_ImmersiveShellWindow"
     };
@@ -703,17 +724,29 @@ public static class EtwFpsMonitor {
         try {
             int data1 = Marshal.ReadInt32(recordPtr, 24);
             ushort eventId = (ushort)Marshal.ReadInt16(recordPtr, 40);
-            bool isPresent = (data1 == DxgiData1 && (eventId == 42 || eventId == 54 || eventId == 64)) ||
-                             (data1 == D3d9Data1 && eventId == 1);
-            if (!isPresent) return;
+            int provTag = 0;
+            if (data1 == DxgiData1 && (eventId == 42 || eventId == 43 || eventId == 44 || eventId == 45 || eventId == 46 || eventId == 54 || eventId == 55 || eventId == 64 || eventId == 65)) {
+                provTag = 1;
+            } else if (data1 == DwmCoreData1 && (eventId == 15 || eventId == 16 || eventId == 45 || eventId == 46)) {
+                provTag = 2;
+            } else if (data1 == D3d9Data1 && eventId == 1) {
+                provTag = 3;
+            }
+            if (provTag == 0) return;
 
             uint pid = (uint)Marshal.ReadInt32(recordPtr, 12);
             if (pid == 0 || pid == _ownPid) return;
 
+            int key = (provTag << 16) | eventId;
             lock (_lock) {
+                Dictionary<int, int> evMap;
+                if (!_pidEventFrames.TryGetValue(pid, out evMap)) {
+                    evMap = new Dictionary<int, int>();
+                    _pidEventFrames[pid] = evMap;
+                }
                 int cur;
-                _pidFrames.TryGetValue(pid, out cur);
-                _pidFrames[pid] = cur + 1;
+                evMap.TryGetValue(key, out cur);
+                evMap[key] = cur + 1;
             }
         } catch {}
     }
@@ -738,6 +771,8 @@ public static class EtwFpsMonitor {
             EnableTraceEx2(_sessionHandle, ref dxgi, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION, 0, 0, 0, IntPtr.Zero);
             Guid d3d9 = D3d9ProviderGuid;
             EnableTraceEx2(_sessionHandle, ref d3d9, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION, 0, 0, 0, IntPtr.Zero);
+            Guid dwmCore = DwmCoreProviderGuid;
+            EnableTraceEx2(_sessionHandle, ref dwmCore, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION, 0, 0, 0, IntPtr.Zero);
 
             _pinnedCallback = new EventRecordCallbackDelegate(OnEventRecord);
             EVENT_TRACE_LOGFILEW logfile = new EVENT_TRACE_LOGFILEW();
@@ -794,9 +829,16 @@ public static class EtwFpsMonitor {
 
         Dictionary<uint, int> snap = null;
         lock (_lock) {
-            if (_pidFrames.Count > 0) {
-                snap = new Dictionary<uint, int>(_pidFrames);
-                _pidFrames.Clear();
+            if (_pidEventFrames.Count > 0) {
+                snap = new Dictionary<uint, int>();
+                foreach (var kv in _pidEventFrames) {
+                    int maxFrames = 0;
+                    foreach (int cnt in kv.Value.Values) {
+                        if (cnt > maxFrames) maxFrames = cnt;
+                    }
+                    if (maxFrames > 0) snap[kv.Key] = maxFrames;
+                }
+                _pidEventFrames.Clear();
             }
         }
         if (snap == null) return result;
@@ -2320,6 +2362,7 @@ $script:HwPollScript = {
         $bestPid = [uint32]0
         $bestFps = 0
         $fgGameFps = 0
+        $dwmFps = 0
 
         if ($null -ne $PidFpsDict -and $PidFpsDict.Count -gt 0) {
             foreach ($kv in $PidFpsDict.GetEnumerator()) {
@@ -2331,6 +2374,10 @@ $script:HwPollScript = {
                 $pName = if ($info) { $info.Name } else { '' }
                 $pPath = if ($info) { $info.Path } else { '' }
 
+                if ($pName -eq 'dwm') {
+                    if ($pFps -gt $dwmFps) { $dwmFps = $pFps }
+                    continue
+                }
                 if ($pName -and ($excluded -contains $pName)) { continue }
 
                 $isGame = $false
@@ -2359,6 +2406,21 @@ $script:HwPollScript = {
         }
         if ($bestFps -gt 0) {
             return [PSCustomObject]@{ Pid = $bestPid; Fps = $bestFps }
+        }
+
+        # Fallback DX11 Flip-Model en ventana: si hay un juego activo sin minimizar cuyo PID directo dio 0 FPS, usar FPS de dwm.exe
+        if ($dwmFps -gt 0 -and $null -ne $script:ProcPathMap) {
+            foreach ($entry in $script:ProcPathMap.GetEnumerator()) {
+                $gPid  = [uint32]$entry.Key
+                $gName = $entry.Value.Name
+                $gPath = $entry.Value.Path
+                if (-not $gPath -or ($gName -and ($excluded -contains $gName))) { continue }
+                if ($script:GameBarPaths.Contains($gPath) -or ($gPath -match $libPattern)) {
+                    if ([IslandWin32]::HasNonMinimizedWindow($gPid)) {
+                        return [PSCustomObject]@{ Pid = $gPid; Fps = $dwmFps }
+                    }
+                }
+            }
         }
         return $null
     }
