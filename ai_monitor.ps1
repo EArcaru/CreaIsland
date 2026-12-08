@@ -2060,12 +2060,16 @@ $script:HwPollScript = {
     $cpuTempC = Get-CpuTemperature -BaseDir $ScriptDir
 
     # GPU % y Temperatura:
-    #   1) Prioridad GPU %: LibreHardwareMonitorLib (Load -> GPU Core / D3D 3D)
-    #   2) Respaldo GPU %: PerformanceCounter agrupado por motor (maximo entre 3D, VideoDecode, VideoEncode, Copy) igual que Task Manager
-    #   3) Ultimo respaldo GPU % y temperatura: AMD ADL (atiadlxx.dll) + WMI
-    $gpuTempC = $null
-    $gpuPct   = $null
-    $adlPct   = $null
+    #   1) Prioridad GPU %: PerformanceCounter persistentes ('GPU Engine' -> 'Utilization Percentage')
+    #      filtrando solo motores reales de carga (3D, VideoDecode, VideoEncode, Compute; sin Copy),
+    #      sumando por tipo de motor y tomando el maximo (identico al Administrador de tareas).
+    #   2) Respaldo GPU %: LibreHardwareMonitorLib priorizando 'D3D 3D' (y evitando saltos binarios 0<->100 de 'GPU Core').
+    #   3) Ultimo respaldo GPU % y temperatura: AMD ADL (atiadlxx.dll) + WMI.
+    #   4) Suavizado exponencial (EMA alpha=0.35) + historial corto de 3 lecturas ($script:GpuHistory).
+    $gpuTempC  = $null
+    $rawGpuPct = $null
+    $gpuPct    = $null
+    $adlPct    = $null
     try {
         $adl = [AmdAdlReader]::ReadGpuMetrics()
         if ($adl -and $adl.Length -ge 2) {
@@ -2074,11 +2078,47 @@ $script:HwPollScript = {
         }
     } catch {}
 
-    # Nivel 1 GPU % (y temp respaldo): LibreHardwareMonitorLib
+    # Nivel 1 GPU %: Lectura persistente por categoria ('GPU Engine' -> 'Utilization Percentage')
+    # usando ReadCategory() + CounterSample.Calculate() (~25ms por ciclo, excluyendo engtype_Copy)
+    if ($null -eq $script:GpuEngineCategory) {
+        try { $script:GpuEngineCategory = New-Object System.Diagnostics.PerformanceCounterCategory('GPU Engine') } catch {}
+    }
+    if ($null -ne $script:GpuEngineCategory) {
+        try {
+            $currCol = $script:GpuEngineCategory.ReadCategory()['Utilization Percentage']
+            if ($null -ne $currCol) {
+                $nextSamples = @{}
+                $engineTotals = @{}
+                foreach ($inst in $currCol.Keys) {
+                    if ($inst -match '(?i)engtype_(3D|VideoDecode|VideoEncode|Compute)(?:$|[^a-z])') {
+                        $engKey = $matches[1].ToLowerInvariant()
+                        $currSample = $currCol[$inst].Sample
+                        $nextSamples[$inst] = $currSample
+                        if ($null -ne $script:PrevGpuSamples -and $script:PrevGpuSamples.ContainsKey($inst)) {
+                            $v = [double][System.Diagnostics.CounterSample]::Calculate($script:PrevGpuSamples[$inst], $currSample)
+                            if ($v -lt 0.0) { $v = 0.0 }
+                            if (-not $engineTotals.ContainsKey($engKey)) { $engineTotals[$engKey] = 0.0 }
+                            $engineTotals[$engKey] += $v
+                        }
+                    }
+                }
+                $script:PrevGpuSamples = $nextSamples
+                if ($engineTotals.Count -gt 0) {
+                    $maxEng = 0.0
+                    foreach ($val in $engineTotals.Values) {
+                        if ($val -gt $maxEng) { $maxEng = $val }
+                    }
+                    $rawGpuPct = [Math]::Max(0.0, [Math]::Min(100.0, $maxEng))
+                }
+            }
+        } catch {}
+    }
+
+    # Nivel 2 GPU % (y temp respaldo): LibreHardwareMonitorLib (prioriza D3D 3D/Video/Compute; filtra saltos binarios de GPU Core)
     if ($null -ne $script:LhmComputer) {
         try {
             $lhmGpuCore = $null
-            $lhmGpu3d   = $null
+            $lhmD3dMax  = $null
             foreach ($hw in $script:LhmComputer.Hardware) {
                 $ht = $hw.HardwareType.ToString()
                 if ($ht -notmatch '^Gpu') { continue }
@@ -2097,10 +2137,10 @@ $script:HwPollScript = {
                     $sn = [string]$s.Name
                     $v  = [double]$s.Value
                     if ($st -eq 'Load' -and $v -ge 0 -and $v -le 100) {
-                        if ($sn -match '(?i)^gpu core$' -and $null -eq $lhmGpuCore) {
-                            $lhmGpuCore = [int][Math]::Round($v)
-                        } elseif ($sn -match '(?i)^d3d 3d$' -and $null -eq $lhmGpu3d) {
-                            $lhmGpu3d = [int][Math]::Round($v)
+                        if ($sn -match '(?i)^d3d\s+(3d|video\s*decode|video\s*encode|compute)$') {
+                            if ($null -eq $lhmD3dMax -or $v -gt $lhmD3dMax) { $lhmD3dMax = $v }
+                        } elseif ($sn -match '(?i)^gpu core$' -and $null -eq $lhmGpuCore) {
+                            $lhmGpuCore = $v
                         }
                     } elseif ($st -eq 'Temperature' -and $null -eq $gpuTempC -and $v -gt 10 -and $v -lt 125) {
                         if ($sn -match '(?i)gpu core|gpu temp|\bgpu\b') {
@@ -2109,39 +2149,41 @@ $script:HwPollScript = {
                     }
                 }
             }
-            if ($null -ne $lhmGpuCore) { $gpuPct = $lhmGpuCore }
-            elseif ($null -ne $lhmGpu3d) { $gpuPct = $lhmGpu3d }
-        } catch {}
-    }
-
-    # Nivel 2 GPU %: Windows GPU Engine PerformanceCounter agrupado por tipo de motor (maximo entre motores)
-    if ($null -eq $gpuPct) {
-        try {
-            $gpuSamples = (Get-Counter '\GPU Engine(*)\Utilization Percentage' -ErrorAction Stop).CounterSamples
-            if ($gpuSamples) {
-                $engineTotals = @{}
-                foreach ($s in $gpuSamples) {
-                    $inst = [string]$s.InstanceName
-                    if ($inst -match '(?i)engtype_(3D|VideoDecode|VideoEncode|Copy)(?:$|[^a-z])') {
-                        $engKey = $matches[1].ToLowerInvariant()
-                        if (-not $engineTotals.ContainsKey($engKey)) { $engineTotals[$engKey] = 0.0 }
-                        $engineTotals[$engKey] += [double]$s.CookedValue
-                    }
-                }
-                if ($engineTotals.Count -gt 0) {
-                    $maxEng = 0.0
-                    foreach ($val in $engineTotals.Values) {
-                        if ($val -gt $maxEng) { $maxEng = $val }
-                    }
-                    $gpuPct = [int][Math]::Max(0, [Math]::Min(100, [Math]::Round($maxEng)))
+            if ($null -eq $rawGpuPct) {
+                if ($null -ne $lhmD3dMax) {
+                    $rawGpuPct = $lhmD3dMax
+                } elseif ($null -ne $lhmGpuCore) {
+                    $prevRef = if ($null -ne $script:GpuEma) { [double]$script:GpuEma } else { $lhmGpuCore }
+                    $isBinarySpike = (($lhmGpuCore -ge 99.0 -and $prevRef -le 15.0) -or ($lhmGpuCore -le 1.0 -and $prevRef -ge 85.0))
+                    if (-not $isBinarySpike) { $rawGpuPct = $lhmGpuCore }
                 }
             }
         } catch {}
     }
 
     # Nivel 3 GPU %: respaldo AMD ADL si los niveles anteriores no devolvieron lectura
-    if ($null -eq $gpuPct -and $null -ne $adlPct) {
-        $gpuPct = $adlPct
+    if ($null -eq $rawGpuPct -and $null -ne $adlPct) {
+        $rawGpuPct = [double]$adlPct
+    }
+
+    # Suavizado (historial de 3 lecturas + EMA alpha=0.35) para amortiguar picos de un solo tick
+    if ($null -ne $rawGpuPct) {
+        if ($null -eq $script:GpuHistory) { $script:GpuHistory = New-Object 'System.Collections.Generic.List[double]' }
+        $script:GpuHistory.Add([double]$rawGpuPct)
+        while ($script:GpuHistory.Count -gt 3) { $script:GpuHistory.RemoveAt(0) }
+
+        $sumHist = 0.0
+        foreach ($hVal in $script:GpuHistory) { $sumHist += $hVal }
+        $avg3 = $sumHist / $script:GpuHistory.Count
+
+        if ($null -eq $script:GpuEma) {
+            $script:GpuEma = $avg3
+        } else {
+            $script:GpuEma = (0.35 * $avg3) + (0.65 * [double]$script:GpuEma)
+        }
+        $gpuPct = [int][Math]::Max(0, [Math]::Min(100, [Math]::Round($script:GpuEma)))
+    } elseif ($null -ne $script:GpuEma) {
+        $gpuPct = [int][Math]::Max(0, [Math]::Min(100, [Math]::Round($script:GpuEma)))
     }
 
     # Respaldo temperatura GPU via WMI si sigue nula
