@@ -83,8 +83,20 @@ public static class IslandWin32 {
         public int Bottom;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT {
+        public int X;
+        public int Y;
+    }
+
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern bool GetCursorPos(out POINT lpPoint);
 
     [DllImport("user32.dll")]
     public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -132,12 +144,53 @@ public static class IslandWin32 {
     private const int GWL_EXSTYLE = -20;
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_APPWINDOW = 0x00040000;
     private const int WS_EX_NOACTIVATE = 0x08000000;
     private const int DWMWA_CLOAKED = 14;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWCP_DONOTROUND = 1;
     private const int DWMWA_BORDER_COLOR = 34;
     private const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
+
+    public static void HideFromAltTab(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return;
+        int exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
+        int newStyle = (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+        if (newStyle != exStyle) {
+            SetWindowLong(hWnd, GWL_EXSTYLE, newStyle);
+        }
+    }
+
+    public static int[] GetCursorPosition() {
+        POINT pt;
+        if (GetCursorPos(out pt)) {
+            return new int[] { pt.X, pt.Y };
+        }
+        return new int[] { -10000, -10000 };
+    }
+
+    public static bool IsForegroundFullscreen(IntPtr ownHwnd, int monLeft, int monTop, int monRight, int monBottom) {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero || fg == ownHwnd) return false;
+        if (fg == GetShellWindow() || fg == GetDesktopWindow()) return false;
+        if (!IsWindowVisible(fg) || IsIconic(fg)) return false;
+
+        int cloaked = 0;
+        if (DwmGetWindowAttribute(fg, DWMWA_CLOAKED, out cloaked, Marshal.SizeOf(typeof(int))) == 0 && cloaked != 0) {
+            return false;
+        }
+
+        StringBuilder sb = new StringBuilder(128);
+        GetClassName(fg, sb, sb.Capacity);
+        string cls = sb.ToString();
+        if (IgnoredClasses.Contains(cls)) return false;
+
+        RECT r;
+        if (!GetWindowRect(fg, out r)) return false;
+
+        // Pantalla completa real: cubre el 100% del monitor donde esta la isla (incluyendo zona de barra de tareas)
+        return (r.Left <= monLeft + 1 && r.Top <= monTop + 1 && r.Right >= monRight - 1 && r.Bottom >= monBottom - 1);
+    }
 
     public static void DisableDwmWindowChrome(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return;
@@ -1561,6 +1614,7 @@ $script:HwPollScript = {
                             $comp = New-Object LibreHardwareMonitor.Hardware.Computer
                             $comp.IsCpuEnabled = $true
                             $comp.IsMotherboardEnabled = $true
+                            $comp.IsGpuEnabled = $true
                             $comp.Open()
                             $script:LhmComputer = $comp
                         }
@@ -1692,31 +1746,95 @@ $script:HwPollScript = {
         }
     } catch {}
 
-    # GPU % y Temperatura via AMD ADL (atiadlxx.dll)
+    # Temperatura de CPU universal (cadena de 3 niveles; inicializa $script:LhmComputer si esta disponible)
+    $cpuTempC = Get-CpuTemperature -BaseDir $ScriptDir
+
+    # GPU % y Temperatura:
+    #   1) Prioridad GPU %: LibreHardwareMonitorLib (Load -> GPU Core / D3D 3D)
+    #   2) Respaldo GPU %: PerformanceCounter agrupado por motor (maximo entre 3D, VideoDecode, VideoEncode, Copy) igual que Task Manager
+    #   3) Ultimo respaldo GPU % y temperatura: AMD ADL (atiadlxx.dll) + WMI
     $gpuTempC = $null
     $gpuPct   = $null
+    $adlPct   = $null
     try {
         $adl = [AmdAdlReader]::ReadGpuMetrics()
         if ($adl -and $adl.Length -ge 2) {
             if ($adl[0] -gt 0 -and $adl[0] -lt 130) { $gpuTempC = [int]$adl[0] }
-            if ($adl[1] -ge 0 -and $adl[1] -le 100) { $gpuPct   = [int]$adl[1] }
+            if ($adl[1] -ge 0 -and $adl[1] -le 100) { $adlPct   = [int]$adl[1] }
         }
     } catch {}
 
-    # Fallback de GPU % via Windows GPU Engine PerformanceCounter si ADL no reporto uso
+    # Nivel 1 GPU % (y temp respaldo): LibreHardwareMonitorLib
+    if ($null -ne $script:LhmComputer) {
+        try {
+            $lhmGpuCore = $null
+            $lhmGpu3d   = $null
+            foreach ($hw in $script:LhmComputer.Hardware) {
+                $ht = $hw.HardwareType.ToString()
+                if ($ht -notmatch '^Gpu') { continue }
+                $hw.Update()
+                $gpuSensors = @()
+                if ($hw.Sensors) { $gpuSensors += $hw.Sensors }
+                if ($hw.SubHardware) {
+                    foreach ($sub in $hw.SubHardware) {
+                        try { $sub.Update() } catch {}
+                        if ($sub.Sensors) { $gpuSensors += $sub.Sensors }
+                    }
+                }
+                foreach ($s in $gpuSensors) {
+                    if ($null -eq $s.Value) { continue }
+                    $st = $s.SensorType.ToString()
+                    $sn = [string]$s.Name
+                    $v  = [double]$s.Value
+                    if ($st -eq 'Load' -and $v -ge 0 -and $v -le 100) {
+                        if ($sn -match '(?i)^gpu core$' -and $null -eq $lhmGpuCore) {
+                            $lhmGpuCore = [int][Math]::Round($v)
+                        } elseif ($sn -match '(?i)^d3d 3d$' -and $null -eq $lhmGpu3d) {
+                            $lhmGpu3d = [int][Math]::Round($v)
+                        }
+                    } elseif ($st -eq 'Temperature' -and $null -eq $gpuTempC -and $v -gt 10 -and $v -lt 125) {
+                        if ($sn -match '(?i)gpu core|gpu temp|\bgpu\b') {
+                            $gpuTempC = [int][Math]::Round($v)
+                        }
+                    }
+                }
+            }
+            if ($null -ne $lhmGpuCore) { $gpuPct = $lhmGpuCore }
+            elseif ($null -ne $lhmGpu3d) { $gpuPct = $lhmGpu3d }
+        } catch {}
+    }
+
+    # Nivel 2 GPU %: Windows GPU Engine PerformanceCounter agrupado por tipo de motor (maximo entre motores)
     if ($null -eq $gpuPct) {
         try {
-            $gpuSamples = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -ErrorAction Stop).CounterSamples
+            $gpuSamples = (Get-Counter '\GPU Engine(*)\Utilization Percentage' -ErrorAction Stop).CounterSamples
             if ($gpuSamples) {
-                $sum = 0.0
-                foreach ($s in $gpuSamples) { $sum += [double]$s.CookedValue }
-                $gpuPct = [int][Math]::Max(0, [Math]::Min(100, [Math]::Round($sum)))
+                $engineTotals = @{}
+                foreach ($s in $gpuSamples) {
+                    $inst = [string]$s.InstanceName
+                    if ($inst -match '(?i)engtype_(3D|VideoDecode|VideoEncode|Copy)(?:$|[^a-z])') {
+                        $engKey = $matches[1].ToLowerInvariant()
+                        if (-not $engineTotals.ContainsKey($engKey)) { $engineTotals[$engKey] = 0.0 }
+                        $engineTotals[$engKey] += [double]$s.CookedValue
+                    }
+                }
+                if ($engineTotals.Count -gt 0) {
+                    $maxEng = 0.0
+                    foreach ($val in $engineTotals.Values) {
+                        if ($val -gt $maxEng) { $maxEng = $val }
+                    }
+                    $gpuPct = [int][Math]::Max(0, [Math]::Min(100, [Math]::Round($maxEng)))
+                }
             }
         } catch {}
     }
 
-    # Temperatura de CPU universal (cadena de 3 niveles sin errores) y respaldo GPU WMI
-    $cpuTempC = Get-CpuTemperature -BaseDir $ScriptDir
+    # Nivel 3 GPU %: respaldo AMD ADL si los niveles anteriores no devolvieron lectura
+    if ($null -eq $gpuPct -and $null -ne $adlPct) {
+        $gpuPct = $adlPct
+    }
+
+    # Respaldo temperatura GPU via WMI si sigue nula
     if ($null -eq $gpuTempC) {
         foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor', 'root\HWiNFO')) {
             if ($null -ne $gpuTempC) { break }
@@ -2825,6 +2943,7 @@ $script:UserDragged = $false
 $script:OwnHwnd = [IntPtr]::Zero
 $script:IsExpanded = $false
 $script:IsAutoHidden = $false
+$script:HoverRevealed = $false
 $script:UserHidden = $false
 $script:RestTopDip = 8.0
 $script:HideTopDip = -24.0
@@ -2860,6 +2979,17 @@ $window.Add_SizeChanged({
     }
 })
 
+$window.Add_SourceInitialized({
+    try {
+        $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($window)).Handle
+        if ($hwnd -ne [IntPtr]::Zero) {
+            $script:OwnHwnd = $hwnd
+            [void][IslandWin32]::HideFromAltTab($hwnd)
+            [void][IslandWin32]::DisableDwmWindowChrome($hwnd)
+        }
+    } catch {}
+})
+
 $ensureVisible = {
     Write-Trace '5:EnsureVisible'
     Set-IslandTopCenter
@@ -2868,6 +2998,7 @@ $ensureVisible = {
         $script:OwnHwnd = $hwnd
         Write-Trace "6:Hwnd=$hwnd Left=$($window.Left) Top=$($window.Top) W=$($window.ActualWidth)"
         if ($hwnd -ne [IntPtr]::Zero) {
+            [void][IslandWin32]::HideFromAltTab($hwnd)
             [void][IslandWin32]::DisableDwmWindowChrome($hwnd)
             [void][IslandWin32]::ShowWindow($hwnd, [IslandWin32]::SW_SHOWNA)
         }
@@ -3045,7 +3176,6 @@ $autoHideTimer.Add_Tick({
     if ($script:OwnHwnd -eq [IntPtr]::Zero) { return }
 
     try {
-        $mon = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
         $dpi = Get-DpiScale
         $scaleX = $dpi[0]; $scaleY = $dpi[1]
 
@@ -3060,12 +3190,54 @@ $autoHideTimer.Add_Tick({
         $iRight = [int][Math]::Ceiling(($pillRightDip * $scaleX) + 6)
         $iBot   = [int][Math]::Ceiling(($pillBotDip * $scaleY) + 6)
 
+        $centerPt = New-Object System.Drawing.Point([int](($iLeft + $iRight) / 2), [int][Math]::Max(0, $iTop + 10))
+        $mon = [System.Windows.Forms.Screen]::FromPoint($centerPt).Bounds
+
+        # 1) Pantalla completa real (juegos, video F11): ocultar por completo y desactivar hover superior
+        $isFullscreen = [IslandWin32]::IsForegroundFullscreen(
+            $script:OwnHwnd,
+            $mon.Left, $mon.Top, $mon.Right, $mon.Bottom
+        )
+        if ($isFullscreen) {
+            $script:HoverRevealed = $false
+            Set-IslandAutoHidden -Hide $true
+            return
+        }
+
+        # 2) Escritorio o ventanas normales/maximizadas/minimizadas
         $shouldHide = [IslandWin32]::ShouldAutoHide(
             $script:OwnHwnd,
             $mon.Left, $mon.Top, $mon.Right, $mon.Bottom,
             $iLeft, $iTop, $iRight, $iBot
         )
-        Set-IslandAutoHidden -Hide $shouldHide
+
+        if ($shouldHide) {
+            $pt = [IslandWin32]::GetCursorPosition()
+            $cx = $pt[0]; $cy = $pt[1]
+            $stripLeft  = $iLeft - 12
+            $stripRight = $iRight + 12
+            $inTopStrip = ($cx -ge $stripLeft -and $cx -le $stripRight -and $cy -ge $mon.Top -and $cy -le ($mon.Top + 12))
+
+            if ($script:IsAutoHidden) {
+                if ($inTopStrip) {
+                    $script:HoverRevealed = $true
+                    Set-IslandAutoHidden -Hide $false
+                }
+            } elseif ($script:HoverRevealed) {
+                $curHeightDip = if ($script:IsExpanded) { $script:CurrentExpandedHeight } else { $collapsedHeight }
+                $curBotPx = [int][Math]::Ceiling((($script:RestTopDip + ($curHeightDip * $script:UiScale)) * $scaleY) + 12)
+                $inIslandArea = ($cx -ge $stripLeft -and $cx -le $stripRight -and $cy -ge $mon.Top -and $cy -le $curBotPx)
+                if (-not $inIslandArea -and -not $pillBorder.IsMouseOver) {
+                    $script:HoverRevealed = $false
+                    Set-IslandAutoHidden -Hide $true
+                }
+            } else {
+                Set-IslandAutoHidden -Hide $true
+            }
+        } else {
+            $script:HoverRevealed = $false
+            Set-IslandAutoHidden -Hide $false
+        }
     } catch {}
 })
 
