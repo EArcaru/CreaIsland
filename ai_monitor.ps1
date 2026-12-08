@@ -1466,12 +1466,34 @@ function Complete-AiQuotaRefreshIfReady {
 
 # --- Telemetria de Hardware en Segundo Plano (cada 2s, nunca bloquea la UI) ---
 $script:HwPollScript = {
-    param([string]$ScriptDir)
+    param([string]$ScriptDir, [string]$StartupLogPath)
     $ErrorActionPreference = 'SilentlyContinue'
+
+    function Write-CpuDiagOnce {
+        param([string]$Line)
+        if ($script:CpuTempDiagLogged) { return }
+        $script:CpuTempDiagLogged = $true
+        if (-not [string]::IsNullOrWhiteSpace($StartupLogPath)) {
+            try {
+                "$(Get-Date -Format 'HH:mm:ss.fff') CpuTempDiag: $Line" | Out-File -FilePath $StartupLogPath -Encoding UTF8 -Append
+            } catch {}
+        }
+    }
 
     function Get-CpuTemperature {
         param([string]$BaseDir)
         $temp = $null
+        $diagMethod = 'None'
+        $diagHw = ''
+        $diagSensors = @()
+        $diagErr = ''
+        $isAdmin = $false
+        try {
+            $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $pr = New-Object Security.Principal.WindowsPrincipal($id)
+            $isAdmin = $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        } catch {}
+
         try {
             # Nivel 1: Monitores externos ya presentes (WMI LibreHardwareMonitor / OpenHardwareMonitor / HWiNFO)
             foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor', 'root\HWiNFO')) {
@@ -1482,20 +1504,15 @@ $script:HwPollScript = {
                         $v = [double]$s.Value
                         if ($v -le 10 -or $v -ge 125) { continue }
                         if ($n -match '(?i)core\s*\(tctl|tctl|tdie|cpu package|package|\bcpu\b') {
-                            return [int][Math]::Round($v)
+                            $temp = [int][Math]::Round($v)
+                            Write-CpuDiagOnce "Admin=$isAdmin Method=WMI($ns) Sensor='$n=$temp'"
+                            return $temp
                         }
                     }
                 } catch {}
             }
 
-            # Nivel 2: Libreria portable opcional (.\libs\LibreHardwareMonitorLib.dll o C:\JKM_FanDisp\...) si corre como Admin
-            $isAdmin = $false
-            try {
-                $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-                $pr = New-Object Security.Principal.WindowsPrincipal($id)
-                $isAdmin = $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-            } catch {}
-
+            # Nivel 2: Libreria portable opcional (.\libs\LibreHardwareMonitorLib.dll) mantenida abierta en $script:LhmComputer
             if ($isAdmin) {
                 $dllCandidates = @()
                 if (-not [string]::IsNullOrWhiteSpace($BaseDir)) {
@@ -1509,6 +1526,10 @@ $script:HwPollScript = {
                 if ($dllPath) {
                     try {
                         if ($null -eq $script:LhmComputer) {
+                            $dllDir = Split-Path -Parent $dllPath
+                            Get-ChildItem -Path $dllDir -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
+                                try { Unblock-File -Path $_.FullName -ErrorAction SilentlyContinue } catch {}
+                            }
                             [void][System.Reflection.Assembly]::LoadFrom($dllPath)
                             $comp = New-Object LibreHardwareMonitor.Hardware.Computer
                             $comp.IsCpuEnabled = $true
@@ -1516,10 +1537,12 @@ $script:HwPollScript = {
                             $script:LhmComputer = $comp
                         }
                         if ($null -ne $script:LhmComputer) {
+                            $diagMethod = 'LHM'
                             $coreSum = 0.0
                             $coreCnt = 0
                             foreach ($hw in $script:LhmComputer.Hardware) {
                                 if ($hw.HardwareType.ToString() -ne 'Cpu') { continue }
+                                $diagHw = [string]$hw.Name
                                 $hw.Update()
                                 $allSensors = @()
                                 if ($hw.Sensors) { $allSensors += $hw.Sensors }
@@ -1532,9 +1555,12 @@ $script:HwPollScript = {
                                 foreach ($s in $allSensors) {
                                     if ($s.SensorType.ToString() -ne 'Temperature' -or $null -eq $s.Value) { continue }
                                     $v = [double]$s.Value
+                                    $diagSensors += "$($s.Name)=$([Math]::Round($v,1))"
                                     if ($v -le 0 -or $v -ge 125) { continue }
                                     if ([string]$s.Name -match '(?i)core\s*\(tctl|tctl|tdie|cpu package|package') {
-                                        return [int][Math]::Round($v)
+                                        $temp = [int][Math]::Round($v)
+                                        Write-CpuDiagOnce "Admin=$isAdmin Method=LHM HW='$diagHw' Sensors=[$($diagSensors -join '; ')] Result=$temp"
+                                        return $temp
                                     }
                                     if ($v -gt 10) {
                                         $coreSum += $v
@@ -1543,10 +1569,17 @@ $script:HwPollScript = {
                                 }
                             }
                             if ($coreCnt -gt 0) {
-                                return [int][Math]::Round($coreSum / $coreCnt)
+                                $temp = [int][Math]::Round($coreSum / $coreCnt)
+                                Write-CpuDiagOnce "Admin=$isAdmin Method=LHM-Avg HW='$diagHw' Sensors=[$($diagSensors -join '; ')] Result=$temp"
+                                return $temp
                             }
                         }
-                    } catch {}
+                    } catch {
+                        $diagMethod = 'LHM-Err'
+                        $diagErr = $_.Exception.Message
+                    }
+                } else {
+                    $diagErr = 'LibreHardwareMonitorLib.dll no encontrada'
                 }
             }
 
@@ -1555,7 +1588,11 @@ $script:HwPollScript = {
                 $tz = Get-CimInstance -Namespace root\WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | Select-Object -First 1
                 if ($tz -and $tz.CurrentTemperature -gt 2732) {
                     $c = [Math]::Round(($tz.CurrentTemperature / 10.0) - 273.15)
-                    if ($c -gt 10 -and $c -lt 125) { return [int]$c }
+                    if ($c -gt 10 -and $c -lt 125) {
+                        $temp = [int]$c
+                        Write-CpuDiagOnce "Admin=$isAdmin Method=ACPI Result=$temp"
+                        return $temp
+                    }
                 }
             } catch {}
 
@@ -1564,10 +1601,18 @@ $script:HwPollScript = {
                 foreach ($s in $samples) {
                     $raw = [double]$s.CookedValue
                     if ($raw -gt 273.15) { $raw = $raw - 273.15 }
-                    if ($raw -gt 10 -and $raw -lt 125) { return [int][Math]::Round($raw) }
+                    if ($raw -gt 10 -and $raw -lt 125) {
+                        $temp = [int][Math]::Round($raw)
+                        Write-CpuDiagOnce "Admin=$isAdmin Method=ThermalCounter Result=$temp"
+                        return $temp
+                    }
                 }
             } catch {}
-        } catch {}
+        } catch {
+            $diagErr = $_.Exception.Message
+        }
+
+        Write-CpuDiagOnce "Admin=$isAdmin Method=$diagMethod HW='$diagHw' Sensors=[$($diagSensors -join '; ')] Result=null Err='$diagErr'"
         return $temp
     }
 
@@ -1704,7 +1749,7 @@ function Start-HardwareRefresh {
     try {
         $ps = [PowerShell]::Create()
         $ps.Runspace = $script:HwRunspace
-        [void]$ps.AddScript($script:HwPollScript).AddArgument($script:ScriptDir)
+        [void]$ps.AddScript($script:HwPollScript).AddArgument($script:ScriptDir).AddArgument($script:StartupLogPath)
         $script:HwJobPs = $ps
         $script:HwJobHandle = $ps.BeginInvoke()
     } catch {
