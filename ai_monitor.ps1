@@ -1466,7 +1466,96 @@ function Complete-AiQuotaRefreshIfReady {
 
 # --- Telemetria de Hardware en Segundo Plano (cada 2s, nunca bloquea la UI) ---
 $script:HwPollScript = {
+    param([string]$ScriptDir)
     $ErrorActionPreference = 'SilentlyContinue'
+
+    function Get-CpuTemperature {
+        param([string]$BaseDir)
+        $temp = $null
+        try {
+            # Nivel 1: Monitores externos ya presentes (WMI LibreHardwareMonitor / OpenHardwareMonitor / HWiNFO)
+            foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor', 'root\HWiNFO')) {
+                try {
+                    $sensors = Get-CimInstance -Namespace $ns -ClassName Sensor -Filter "SensorType='Temperature'" -ErrorAction Stop
+                    foreach ($s in $sensors) {
+                        $n = [string]$s.Name
+                        $v = [double]$s.Value
+                        if ($v -le 10 -or $v -ge 125) { continue }
+                        if ($n -match '(?i)core\s*\(tctl|tctl|tdie|cpu package|package|\bcpu\b') {
+                            return [int][Math]::Round($v)
+                        }
+                    }
+                } catch {}
+            }
+
+            # Nivel 2: Libreria portable opcional (.\libs\LibreHardwareMonitorLib.dll o C:\JKM_FanDisp\...) si corre como Admin
+            $isAdmin = $false
+            try {
+                $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+                $pr = New-Object Security.Principal.WindowsPrincipal($id)
+                $isAdmin = $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            } catch {}
+
+            if ($isAdmin) {
+                $dllCandidates = @()
+                if (-not [string]::IsNullOrWhiteSpace($BaseDir)) {
+                    $dllCandidates += (Join-Path $BaseDir 'libs\LibreHardwareMonitorLib.dll')
+                }
+                if (Test-Path 'C:\JKM_FanDisp') {
+                    $dllCandidates += 'C:\JKM_FanDisp\LibreHardwareMonitorLib.dll'
+                }
+
+                $dllPath = $dllCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+                if ($dllPath) {
+                    try {
+                        if ($null -eq $script:LhmComputer) {
+                            Add-Type -Path $dllPath -ErrorAction Stop
+                            $comp = New-Object LibreHardwareMonitor.Hardware.Computer
+                            $comp.IsCpuEnabled = $true
+                            $comp.Open()
+                            $script:LhmComputer = $comp
+                        }
+                        if ($null -ne $script:LhmComputer) {
+                            $fallbackVal = $null
+                            foreach ($hw in $script:LhmComputer.Hardware) {
+                                if ($hw.HardwareType.ToString() -ne 'Cpu') { continue }
+                                $hw.Update()
+                                foreach ($s in $hw.Sensors) {
+                                    if ($s.SensorType.ToString() -ne 'Temperature' -or $null -eq $s.Value) { continue }
+                                    $v = [double]$s.Value
+                                    if ($v -le 10 -or $v -ge 125) { continue }
+                                    if ([string]$s.Name -match '(?i)tctl|tdie|package|core') {
+                                        return [int][Math]::Round($v)
+                                    }
+                                    if ($null -eq $fallbackVal) { $fallbackVal = [int][Math]::Round($v) }
+                                }
+                            }
+                            if ($null -ne $fallbackVal) { return $fallbackVal }
+                        }
+                    } catch {}
+                }
+            }
+
+            # Nivel 3: Sensor nativo de Windows (MSAcpi_ThermalZoneTemperature o Thermal Zone Information)
+            try {
+                $tz = Get-CimInstance -Namespace root\WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | Select-Object -First 1
+                if ($tz -and $tz.CurrentTemperature -gt 2732) {
+                    $c = [Math]::Round(($tz.CurrentTemperature / 10.0) - 273.15)
+                    if ($c -gt 10 -and $c -lt 125) { return [int]$c }
+                }
+            } catch {}
+
+            try {
+                $samples = (Get-Counter '\Thermal Zone Information(*)\Temperature' -ErrorAction Stop).CounterSamples
+                foreach ($s in $samples) {
+                    $raw = [double]$s.CookedValue
+                    if ($raw -gt 273.15) { $raw = $raw - 273.15 }
+                    if ($raw -gt 10 -and $raw -lt 125) { return [int][Math]::Round($raw) }
+                }
+            } catch {}
+        } catch {}
+        return $temp
+    }
 
     # Inicializar PerformanceCounter de CPU una sola vez dentro del Runspace
     if ($null -eq $script:CpuCounter) {
@@ -1523,32 +1612,22 @@ $script:HwPollScript = {
         } catch {}
     }
 
-    # Temperatura de CPU (Ryzen 7 5700X) y respaldo GPU via WMI (LibreHardwareMonitor / OpenHardwareMonitor / HWiNFO / ACPI)
-    $cpuTempC = $null
-    foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor', 'root\HWiNFO')) {
-        if ($null -ne $cpuTempC -and $null -ne $gpuTempC) { break }
-        try {
-            $sensors = Get-CimInstance -Namespace $ns -ClassName Sensor -Filter "SensorType='Temperature'" -ErrorAction Stop
-            foreach ($s in $sensors) {
-                $n = [string]$s.Name
-                $v = [double]$s.Value
-                if ($v -le 0 -or $v -ge 130) { continue }
-                if ($null -eq $cpuTempC -and ($n -match '(?i)core\s*\(tctl|tctl|tdie|cpu package|package|\bcpu\b')) {
-                    $cpuTempC = [int][Math]::Round($v)
-                } elseif ($null -eq $gpuTempC -and ($n -match '(?i)gpu core|gpu temp|\bgpu\b')) {
-                    $gpuTempC = [int][Math]::Round($v)
+    # Temperatura de CPU universal (cadena de 3 niveles sin errores) y respaldo GPU WMI
+    $cpuTempC = Get-CpuTemperature -BaseDir $ScriptDir
+    if ($null -eq $gpuTempC) {
+        foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor', 'root\HWiNFO')) {
+            if ($null -ne $gpuTempC) { break }
+            try {
+                $sensors = Get-CimInstance -Namespace $ns -ClassName Sensor -Filter "SensorType='Temperature'" -ErrorAction Stop
+                foreach ($s in $sensors) {
+                    $v = [double]$s.Value
+                    if ($v -gt 10 -and $v -lt 125 -and ([string]$s.Name -match '(?i)gpu core|gpu temp|\bgpu\b')) {
+                        $gpuTempC = [int][Math]::Round($v)
+                        break
+                    }
                 }
-            }
-        } catch {}
-    }
-    if ($null -eq $cpuTempC) {
-        try {
-            $tz = Get-CimInstance -Namespace root\WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | Select-Object -First 1
-            if ($tz -and $tz.CurrentTemperature -gt 2732) {
-                $c = [Math]::Round(($tz.CurrentTemperature / 10.0) - 273.15)
-                if ($c -gt 10 -and $c -lt 125) { $cpuTempC = [int]$c }
-            }
-        } catch {}
+            } catch {}
+        }
     }
 
     # Velocidad de Red en tiempo real (Get-NetAdapterStatistics entre ciclos)
@@ -1611,7 +1690,7 @@ function Start-HardwareRefresh {
     try {
         $ps = [PowerShell]::Create()
         $ps.Runspace = $script:HwRunspace
-        [void]$ps.AddScript($script:HwPollScript)
+        [void]$ps.AddScript($script:HwPollScript).AddArgument($script:ScriptDir)
         $script:HwJobPs = $ps
         $script:HwJobHandle = $ps.BeginInvoke()
     } catch {
@@ -1836,7 +1915,7 @@ $expandedHeight  = 238.0
             <StackPanel Orientation="Vertical">
                 <!-- FILA COMPACTA ULTRA-FINA (34px) + OVERLAY TEMPORAL DE VOLUMEN -->
                 <Grid Height="32">
-                <StackPanel Orientation="Horizontal" Height="32" Margin="5,0,6,0" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Height="32" Margin="6,0,8,0" VerticalAlignment="Center">
                     <!-- Bloque multimedia compacto (oculto por defecto hasta detectar sesion activa) -->
                     <StackPanel x:Name="CompactMediaSection" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed" Opacity="0">
                         <StackPanel.LayoutTransform>
@@ -1864,7 +1943,7 @@ $expandedHeight  = 238.0
                         </Grid>
 
                         <!-- Titulo / Artista compacto -->
-                        <StackPanel VerticalAlignment="Center" Margin="7,0,6,0" MaxWidth="148">
+                        <StackPanel VerticalAlignment="Center" Margin="6,0,5,0" MaxWidth="118">
                             <TextBlock x:Name="CompactTitle" Text="Sin reproduccion" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="11.5" LineHeight="13" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                             <TextBlock x:Name="CompactArtist" Text="Spotify / YouTube Music" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="10" LineHeight="11.5" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
@@ -3293,10 +3372,10 @@ $updateHwUI = {
 
     if ($null -ne $hw.CpuPct) {
         $detailCpuBar.Width = [Math]::Round($cpuW * ($hw.CpuPct / 100.0))
-        $detailCpuVal.Text  = if ($null -ne $hw.CpuTempC) { "$($hw.CpuPct)%  $($hw.CpuTempC)${deg}C" } else { "$($hw.CpuPct)%" }
+        $detailCpuVal.Text  = "$($hw.CpuPct)%"
     } else {
         $detailCpuBar.Width = 0
-        $detailCpuVal.Text  = if ($null -ne $hw.CpuTempC) { "--%  $($hw.CpuTempC)${deg}C" } else { '--%' }
+        $detailCpuVal.Text  = '--%'
     }
 
     if ($null -ne $hw.RamPct -and $null -ne $hw.RamUsedGb -and $null -ne $hw.RamTotalGb) {
@@ -3311,10 +3390,10 @@ $updateHwUI = {
 
     if ($null -ne $hw.GpuPct) {
         $detailGpuBar.Width = [Math]::Round($gpuW * ($hw.GpuPct / 100.0))
-        $detailGpuVal.Text  = if ($null -ne $hw.GpuTempC) { "$($hw.GpuPct)%  $($hw.GpuTempC)${deg}C" } else { "$($hw.GpuPct)%" }
+        $detailGpuVal.Text  = "$($hw.GpuPct)%"
     } else {
         $detailGpuBar.Width = 0
-        $detailGpuVal.Text  = if ($null -ne $hw.GpuTempC) { "--%  $($hw.GpuTempC)${deg}C" } else { '--%' }
+        $detailGpuVal.Text  = '--%'
     }
 }
 

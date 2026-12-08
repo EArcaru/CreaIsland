@@ -13,6 +13,14 @@ Dynamic Island nativa para Windows 11 hecha en **PowerShell + WPF + WinRT**, sin
 - Windows 10 / Windows 11
 - PowerShell 5.1 (incluido en Windows)
 
+## Temperatura de CPU (opcional)
+CreaIsland intenta leer la temperatura del CPU automáticamente en 3 niveles sin mostrar errores si no hay sensor accesible:
+1. **Monitor abierto en segundo plano (sin permisos de administrador en CreaIsland):** Si tienes [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor), OpenHardwareMonitor o HWiNFO (con WMI activo) ejecutándose en segundo plano, CreaIsland leerá automáticamente la temperatura desde WMI.
+2. **Librería portable opcional:** Coloca `LibreHardwareMonitorLib.dll` dentro de la carpeta `libs\` junto a `ai_monitor.ps1` (requiere ejecutar CreaIsland con permisos de administrador para acceder al sensor del CPU).
+3. **Sensor nativo de Windows:** En laptops o placas compatibles, consulta automáticamente las zonas térmicas nativas de Windows (`MSAcpi_ThermalZoneTemperature` / `Thermal Zone Information`).
+
+Si el equipo no expone ningún sensor de CPU, CreaIsland oculta silenciosamente el dato de CPU y muestra únicamente GPU y velocidad de red.
+
 ## Instalación
 1. Descarga o clona este repositorio:
    ```bat
