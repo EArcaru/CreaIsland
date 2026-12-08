@@ -759,16 +759,7 @@ public static class EtwFpsMonitor {
         }
     }
 
-    public static int ReadForegroundFps() {
-        EnsureStarted();
-        if (!_running) return 0;
-
-        long nowMs = _sw.ElapsedMilliseconds;
-        double dtSec = (nowMs - _lastReadMs) / 1000.0;
-        if (dtSec < 0.25) return 0;
-        _lastReadMs = nowMs;
-
-        int frames = 0;
+    public static uint GetForegroundPid() {
         uint fgPid = 0;
         try {
             IntPtr fg = IslandWin32.GetForegroundWindow();
@@ -780,17 +771,44 @@ public static class EtwFpsMonitor {
                 }
             }
         } catch {}
+        return fgPid;
+    }
 
+    public static Dictionary<uint, int> ReadAllPidFps() {
+        var result = new Dictionary<uint, int>();
+        EnsureStarted();
+        if (!_running) return result;
+
+        long nowMs = _sw.ElapsedMilliseconds;
+        double dtSec = (nowMs - _lastReadMs) / 1000.0;
+        if (dtSec < 0.25) return result;
+        _lastReadMs = nowMs;
+
+        Dictionary<uint, int> snap = null;
         lock (_lock) {
-            if (fgPid != 0 && fgPid != _ownPid) {
-                _pidFrames.TryGetValue(fgPid, out frames);
+            if (_pidFrames.Count > 0) {
+                snap = new Dictionary<uint, int>(_pidFrames);
+                _pidFrames.Clear();
             }
-            _pidFrames.Clear();
         }
+        if (snap == null) return result;
 
-        if (frames <= 0) return 0;
-        int fps = (int)Math.Round(frames / dtSec);
-        return (fps > 0 && fps <= 1000) ? fps : 0;
+        foreach (var kv in snap) {
+            if (kv.Key == 0 || kv.Key == _ownPid || kv.Value <= 0) continue;
+            int fps = (int)Math.Round(kv.Value / dtSec);
+            if (fps > 0 && fps <= 1000) {
+                result[kv.Key] = fps;
+            }
+        }
+        return result;
+    }
+
+    public static int ReadForegroundFps() {
+        var all = ReadAllPidFps();
+        uint fgPid = GetForegroundPid();
+        int fps;
+        if (fgPid != 0 && all.TryGetValue(fgPid, out fps)) return fps;
+        return 0;
     }
 
     public static void Stop() {
@@ -2242,11 +2260,109 @@ $script:HwPollScript = {
         }
     } catch {}
 
-    # Contador de FPS pasivo y seguro via ETW nativo (DXGI / D3D9, sin inyeccion ni handles sobre juegos)
+    # Deteccion inteligente de juegos activos (Game Bar + rutas de bibliotecas + render DXGI/D3D9 > 15 FPS, 100% pasiva)
+    function Get-ActiveGameProcess {
+        param($PidFpsDict)
+        $nowUtc = [DateTime]::UtcNow
+
+        # a) Cachear rutas de juegos registrados por Windows Game Bar cada 60s
+        if ($null -eq $script:GameBarPaths -or ($nowUtc - $script:GameBarLastSync).TotalSeconds -ge 60.0) {
+            $script:GameBarLastSync = $nowUtc
+            $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            try {
+                $regRoot = 'HKCU:\System\GameConfigStore\Children'
+                if (Test-Path $regRoot) {
+                    Get-ChildItem -Path $regRoot -ErrorAction SilentlyContinue | ForEach-Object {
+                        try {
+                            $p = (Get-ItemProperty -Path $_.PSPath -Name 'MatchedExeFullPath' -ErrorAction SilentlyContinue).MatchedExeFullPath
+                            if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$set.Add($p.Trim()) }
+                        } catch {}
+                    }
+                }
+            } catch {}
+            $script:GameBarPaths = $set
+        }
+
+        # b) Cachear tabla de procesos activos via WMI (sin abrir handles invasivos sobre anticheat) cada 4s
+        if ($null -eq $script:ProcPathMap -or ($nowUtc - $script:ProcMapLastSync).TotalSeconds -ge 4.0) {
+            $script:ProcMapLastSync = $nowUtc
+            $map = @{}
+            try {
+                Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath -ErrorAction SilentlyContinue | ForEach-Object {
+                    $pidKey = [uint32]$_.ProcessId
+                    $exeName = if ($_.Name) { [System.IO.Path]::GetFileNameWithoutExtension([string]$_.Name).ToLowerInvariant() } else { '' }
+                    $exePath = if ($_.ExecutablePath) { [string]$_.ExecutablePath } else { '' }
+                    $map[$pidKey] = @{ Name = $exeName; Path = $exePath }
+                }
+            } catch {}
+            $script:ProcPathMap = $map
+        }
+
+        $excluded = @(
+            'brave', 'chrome', 'msedge', 'firefox', 'discord', 'obs64',
+            'explorer', 'dwm', 'powershell', 'pwsh',
+            'riotclientservices', 'riotclientux', 'riotclientuxrender',
+            'steamwebhelper', 'epicgameslauncher', 'battle.net'
+        )
+        $libPattern = '(?i)\\(Riot Games|Steam\\steamapps|Epic Games|Battle\.net|World of Warcraft|MuOnline)\\'
+
+        $fgPid = [uint32]0
+        try { $fgPid = [EtwFpsMonitor]::GetForegroundPid() } catch {}
+
+        $bestPid = [uint32]0
+        $bestFps = 0
+        $fgGameFps = 0
+
+        if ($null -ne $PidFpsDict -and $PidFpsDict.Count -gt 0) {
+            foreach ($kv in $PidFpsDict.GetEnumerator()) {
+                $pId = [uint32]$kv.Key
+                $pFps = [int]$kv.Value
+                if ($pFps -le 0) { continue }
+
+                $info = if ($script:ProcPathMap.ContainsKey($pId)) { $script:ProcPathMap[$pId] } else { $null }
+                $pName = if ($info) { $info.Name } else { '' }
+                $pPath = if ($info) { $info.Path } else { '' }
+
+                if ($pName -and ($excluded -contains $pName)) { continue }
+
+                $isGame = $false
+                if ($pPath) {
+                    if ($script:GameBarPaths.Contains($pPath)) { $isGame = $true }
+                    elseif ($pPath -match $libPattern) { $isGame = $true }
+                }
+                if (-not $isGame -and $pFps -gt 15) {
+                    $isGame = $true
+                }
+
+                if ($isGame) {
+                    if ($pId -eq $fgPid) {
+                        $fgGameFps = $pFps
+                    }
+                    if ($pFps -gt $bestFps) {
+                        $bestFps = $pFps
+                        $bestPid = $pId
+                    }
+                }
+            }
+        }
+
+        if ($fgGameFps -gt 0) {
+            return [PSCustomObject]@{ Pid = $fgPid; Fps = $fgGameFps }
+        }
+        if ($bestFps -gt 0) {
+            return [PSCustomObject]@{ Pid = $bestPid; Fps = $bestFps }
+        }
+        return $null
+    }
+
+    # Contador de FPS pasivo y seguro via ETW nativo (persiste sobre juegos activos incluso al hacer Alt+Tab)
     $fps = $null
     try {
-        $f = [EtwFpsMonitor]::ReadForegroundFps()
-        if ($f -gt 0) { $fps = [int]$f }
+        $pidFpsMap = [EtwFpsMonitor]::ReadAllPidFps()
+        $activeGame = Get-ActiveGameProcess -PidFpsDict $pidFpsMap
+        if ($null -ne $activeGame -and $activeGame.Fps -gt 0) {
+            $fps = [int]$activeGame.Fps
+        }
     } catch {}
 
     return [PSCustomObject]@{
