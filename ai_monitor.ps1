@@ -21,6 +21,7 @@ $script:ConfigPath     = Join-Path $script:ScriptDir 'config.json'
 
 function Read-IslandConfig {
     $scale = 1.0
+    $alwaysVisible = $true
     if (Test-Path $script:ConfigPath) {
         try {
             $cfg = Get-Content -Path $script:ConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json
@@ -28,19 +29,27 @@ function Read-IslandConfig {
                 $v = [double]$cfg.Scale
                 if ($v -ge 0.80 -and $v -le 1.35) { $scale = $v }
             }
+            if ($cfg -and $null -ne $cfg.PSObject.Properties['AlwaysVisible']) {
+                $alwaysVisible = [bool]$cfg.AlwaysVisible
+            }
         } catch {}
     }
-    return [PSCustomObject]@{ Scale = $scale }
+    return [PSCustomObject]@{ Scale = $scale; AlwaysVisible = $alwaysVisible }
 }
 
 function Save-IslandConfig {
-    param([double]$Scale)
+    param(
+        [double]$Scale = $script:UiScale,
+        [bool]$AlwaysVisible = $script:AlwaysVisible
+    )
     try {
-        [PSCustomObject]@{ Scale = $Scale } | ConvertTo-Json | Out-File -FilePath $script:ConfigPath -Encoding UTF8 -Force
+        [PSCustomObject]@{ Scale = $Scale; AlwaysVisible = $AlwaysVisible } | ConvertTo-Json | Out-File -FilePath $script:ConfigPath -Encoding UTF8 -Force
     } catch {}
 }
 
-$script:UiScale = (Read-IslandConfig).Scale
+$script:InitConfig    = Read-IslandConfig
+$script:UiScale       = $script:InitConfig.Scale
+$script:AlwaysVisible = [bool]$script:InitConfig.AlwaysVisible
 
 # Instancia unica por sesion de usuario (antes de limpiar startup.log)
 $createdNew = $false
@@ -91,6 +100,9 @@ public static class IslandWin32 {
 
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
@@ -144,6 +156,10 @@ public static class IslandWin32 {
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
     public const int SW_SHOWNA = 8;
+    public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOACTIVATE = 0x0010;
     private const int GWL_EXSTYLE = -20;
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -155,6 +171,11 @@ public static class IslandWin32 {
     private const int DWMWCP_DONOTROUND = 1;
     private const int DWMWA_BORDER_COLOR = 34;
     private const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
+
+    public static void AssertTopMost(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return;
+        SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
 
     public static void HideFromAltTab(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return;
@@ -192,8 +213,8 @@ public static class IslandWin32 {
         RECT r;
         if (!GetWindowRect(fg, out r)) return false;
 
-        // Pantalla completa real: cubre el 100% del monitor donde esta la isla (incluyendo zona de barra de tareas)
-        return (r.Left <= monLeft + 1 && r.Top <= monTop + 1 && r.Right >= monRight - 1 && r.Bottom >= monBottom - 1);
+        // Pantalla completa real: estrictamente por geometria (cubre el 100% del monitor con tolerancia de 2px, nunca por nombre de proceso)
+        return (r.Left <= monLeft + 2 && r.Top <= monTop + 2 && r.Right >= monRight - 2 && r.Bottom >= monBottom - 2);
     }
 
     public static void DisableDwmWindowChrome(IntPtr hWnd) {
@@ -2482,6 +2503,15 @@ $expandedHeight  = 238.0
                 CornerRadius="17"
                 RenderTransformOrigin="0.5,0.0"
                 ClipToBounds="True">
+            <Border.ContextMenu>
+                <ContextMenu x:Name="IslandContextMenu" Background="#181A20" Foreground="#F8FAFC" BorderBrush="#2AFFFFFF" BorderThickness="1">
+                    <MenuItem x:Name="CtxAlwaysVisible" Header="Siempre visible (Fijo)" IsCheckable="True" IsChecked="True"/>
+                    <Separator/>
+                    <MenuItem x:Name="CtxCenter" Header="Centrar arriba"/>
+                    <MenuItem x:Name="CtxHide" Header="Ocultar CreaIsland"/>
+                    <MenuItem x:Name="CtxExit" Header="Salir"/>
+                </ContextMenu>
+            </Border.ContextMenu>
             <Border.RenderTransform>
                 <ScaleTransform x:Name="PillScale" ScaleX="1" ScaleY="1"/>
             </Border.RenderTransform>
@@ -2796,6 +2826,10 @@ $rootGrid         = $window.FindName('RootGrid')
 $rootScale        = $window.FindName('RootScale')
 $pillBorder       = $window.FindName('PillBorder')
 $pillScale        = $window.FindName('PillScale')
+$ctxAlwaysVisible = $pillBorder.ContextMenu.Items | Where-Object { $_ -is [System.Windows.Controls.MenuItem] -and $_.Name -eq 'CtxAlwaysVisible' } | Select-Object -First 1
+$ctxCenter        = $pillBorder.ContextMenu.Items | Where-Object { $_ -is [System.Windows.Controls.MenuItem] -and $_.Name -eq 'CtxCenter' } | Select-Object -First 1
+$ctxHide          = $pillBorder.ContextMenu.Items | Where-Object { $_ -is [System.Windows.Controls.MenuItem] -and $_.Name -eq 'CtxHide' } | Select-Object -First 1
+$ctxExit          = $pillBorder.ContextMenu.Items | Where-Object { $_ -is [System.Windows.Controls.MenuItem] -and $_.Name -eq 'CtxExit' } | Select-Object -First 1
 $compactMediaSec  = $window.FindName('CompactMediaSection')
 $compactMediaSc   = $window.FindName('CompactMediaScale')
 $compactVolOver   = $window.FindName('CompactVolOverlay')
@@ -3563,7 +3597,16 @@ $autoHideTimer.Add_Tick({
             return
         }
 
-        # 2) Escritorio o ventanas normales/maximizadas/minimizadas
+        # 2) Modo "Siempre visible (Fijo)": visible sobre escritorio, ventanas maximizadas y juegos en modo ventana
+        if ($script:AlwaysVisible) {
+            $script:HoverRevealed = $false
+            Set-IslandAutoHidden -Hide $false
+            $window.Topmost = $true
+            [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
+            return
+        }
+
+        # 3) Modo auto-ocultado inteligente (solo cuando "Siempre visible (Fijo)" esta desactivado)
         $shouldHide = [IslandWin32]::ShouldAutoHide(
             $script:OwnHwnd,
             $mon.Left, $mon.Top, $mon.Right, $mon.Bottom,
@@ -3582,6 +3625,7 @@ $autoHideTimer.Add_Tick({
                     $script:HoverRevealed = $true
                     $window.Topmost = $true
                     Set-IslandAutoHidden -Hide $false
+                    [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
                 }
             } elseif ($script:HoverRevealed) {
                 $curHeightDip = if ($script:IsExpanded) { $script:CurrentExpandedHeight } else { $collapsedHeight }
@@ -3590,6 +3634,8 @@ $autoHideTimer.Add_Tick({
                 if (-not $inIslandArea -and -not $pillBorder.IsMouseOver) {
                     $script:HoverRevealed = $false
                     Set-IslandAutoHidden -Hide $true
+                } else {
+                    [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
                 }
             } else {
                 Set-IslandAutoHidden -Hide $true
@@ -3597,6 +3643,7 @@ $autoHideTimer.Add_Tick({
         } else {
             $script:HoverRevealed = $false
             Set-IslandAutoHidden -Hide $false
+            [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
         }
     } catch {}
 })
@@ -3620,8 +3667,8 @@ $miNext         = New-Object System.Windows.Forms.ToolStripMenuItem('Siguiente')
 $miPrev         = New-Object System.Windows.Forms.ToolStripMenuItem('Anterior')
 $miSep2         = New-Object System.Windows.Forms.ToolStripSeparator
 $miToggleIsland = New-Object System.Windows.Forms.ToolStripMenuItem('Ocultar CreaIsland')
-$miTopMost      = New-Object System.Windows.Forms.ToolStripMenuItem('Siempre visible (TopMost)')
-$miTopMost.Checked = $true
+$miTopMost      = New-Object System.Windows.Forms.ToolStripMenuItem('Siempre visible (Fijo)')
+$miTopMost.Checked = $script:AlwaysVisible
 $miSizeMenu     = New-Object System.Windows.Forms.ToolStripMenuItem('Tama' + [char]0x00F1 + 'o de la isla')
 $miSizeCompact  = New-Object System.Windows.Forms.ToolStripMenuItem('Compacto (85%)')
 $miSizeNormal   = New-Object System.Windows.Forms.ToolStripMenuItem('Normal (100%)')
@@ -4195,10 +4242,46 @@ $tray.Add_MouseClick({
     }
 })
 
+function Set-AlwaysVisibleMode {
+    param(
+        [bool]$Enabled,
+        [bool]$Persist = $true
+    )
+    $script:AlwaysVisible = $Enabled
+    $miTopMost.Checked = $Enabled
+    if ($null -ne $ctxAlwaysVisible) { $ctxAlwaysVisible.IsChecked = $Enabled }
+    if ($Enabled) {
+        $window.Topmost = $true
+        if (-not $script:UserHidden) {
+            Set-IslandAutoHidden -Hide $false
+            if ($script:OwnHwnd -ne [IntPtr]::Zero) {
+                [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
+            }
+        }
+    }
+    if ($Persist) {
+        Save-IslandConfig -Scale $script:UiScale -AlwaysVisible $Enabled
+    }
+}
+Set-AlwaysVisibleMode -Enabled $script:AlwaysVisible -Persist $false
+
 $miTopMost.Add_Click({
-    $window.Topmost = -not $window.Topmost
-    $miTopMost.Checked = $window.Topmost
+    Set-AlwaysVisibleMode -Enabled (-not $script:AlwaysVisible) -Persist $true
 })
+if ($null -ne $ctxAlwaysVisible) {
+    $ctxAlwaysVisible.Add_Click({
+        Set-AlwaysVisibleMode -Enabled ([bool]$ctxAlwaysVisible.IsChecked) -Persist $true
+    })
+}
+if ($null -ne $ctxCenter) {
+    $ctxCenter.Add_Click({ $script:UserDragged = $false; Set-IslandTopCenter })
+}
+if ($null -ne $ctxHide) {
+    $ctxHide.Add_Click($toggleIslandVisibility)
+}
+if ($null -ne $ctxExit) {
+    $ctxExit.Add_Click({ $miExit.PerformClick() })
+}
 $miCenter.Add_Click({ $script:UserDragged = $false; Set-IslandTopCenter })
 $miRefreshAi.Add_Click({ Start-AiQuotaRefresh })
 
