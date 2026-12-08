@@ -42,6 +42,13 @@ function Save-IslandConfig {
 
 $script:UiScale = (Read-IslandConfig).Scale
 
+# Instancia unica por sesion de usuario (antes de limpiar startup.log)
+$createdNew = $false
+$mutex = New-Object System.Threading.Mutex($true, 'Local\CustomAIMonitorDynamicIsland', [ref]$createdNew)
+if (-not $createdNew) {
+    exit 0
+}
+
 function Write-Trace {
     param([string]$Msg)
     try {
@@ -50,13 +57,6 @@ function Write-Trace {
 }
 Remove-Item -Path $script:StartupLogPath -Force -ErrorAction SilentlyContinue
 Write-Trace '0:Start'
-
-# Instancia unica por sesion de usuario
-$createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, 'Local\CustomAIMonitorDynamicIsland', [ref]$createdNew)
-if (-not $createdNew) {
-    exit 0
-}
 
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
@@ -511,7 +511,33 @@ public static class CoreAudioVolume {
         return -1;
     }
 }
+
+public static class LibsAssemblyResolver {
+    private static string _libsDir = "";
+    private static bool _registered = false;
+
+    public static void Register(string libsDir) {
+        if (!string.IsNullOrEmpty(libsDir)) {
+            _libsDir = libsDir;
+        }
+        if (_registered) return;
+        _registered = true;
+        AppDomain.CurrentDomain.AssemblyResolve += (sender, args) => {
+            try {
+                if (string.IsNullOrEmpty(_libsDir)) return null;
+                string simpleName = new System.Reflection.AssemblyName(args.Name).Name;
+                string candidate = System.IO.Path.Combine(_libsDir, simpleName + ".dll");
+                if (System.IO.File.Exists(candidate)) {
+                    return System.Reflection.Assembly.LoadFrom(candidate);
+                }
+            } catch {}
+            return null;
+        };
+    }
+}
 "@
+
+[LibsAssemblyResolver]::Register((Join-Path $script:ScriptDir 'libs'))
 
 # Carga de tipos WinRT nativos
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
@@ -519,6 +545,7 @@ $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSession, Window
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus, Windows.Media.Control, ContentType = WindowsRuntime]
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionTimelineProperties, Windows.Media.Control, ContentType = WindowsRuntime]
+$null = [Windows.Media.MediaPlaybackAutoRepeatMode, Windows.Media, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.DataReaderLoadOperation, Windows.Storage.Streams, ContentType = WindowsRuntime]
@@ -1018,6 +1045,16 @@ function Invoke-MediaSeek {
     } catch {}
 }
 
+function Set-NativeRepeatMode {
+    param([ValidateSet('None', 'Track')][string]$Mode)
+    try {
+        $session = Get-ActiveMediaSession
+        if ($null -eq $session) { return }
+        $enumVal = [Windows.Media.MediaPlaybackAutoRepeatMode]::$Mode
+        $null = Invoke-WinRTAwait -Operation ($session.TryChangeAutoRepeatModeAsync($enumVal)) -ResultType ([bool]) -TimeoutMs 800
+    } catch {}
+}
+
 function Invoke-MediaCommand {
     param([ValidateSet('Toggle', 'Next', 'Previous')][string]$Action)
     $session = Get-ActiveMediaSession
@@ -1455,7 +1492,173 @@ function Complete-AiQuotaRefreshIfReady {
 
 # --- Telemetria de Hardware en Segundo Plano (cada 2s, nunca bloquea la UI) ---
 $script:HwPollScript = {
+    param([string]$ScriptDir, [string]$StartupLogPath)
     $ErrorActionPreference = 'SilentlyContinue'
+
+    function Write-CpuDiagOnce {
+        param([string]$Line)
+        if ($script:CpuTempDiagLogged) { return }
+        $script:CpuTempDiagLogged = $true
+        if (-not [string]::IsNullOrWhiteSpace($StartupLogPath)) {
+            try {
+                "$(Get-Date -Format 'HH:mm:ss.fff') CpuTempDiag: $Line" | Out-File -FilePath $StartupLogPath -Encoding UTF8 -Append
+            } catch {}
+        }
+    }
+
+    function Get-CpuTemperature {
+        param([string]$BaseDir)
+        $temp = $null
+        $diagMethod = 'None'
+        $diagHw = ''
+        $diagSensors = @()
+        $diagErr = ''
+        $isAdmin = $false
+        try {
+            $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $pr = New-Object Security.Principal.WindowsPrincipal($id)
+            $isAdmin = $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        } catch {}
+
+        try {
+            # Nivel 1: Monitores externos ya presentes (WMI LibreHardwareMonitor / OpenHardwareMonitor / HWiNFO)
+            foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor', 'root\HWiNFO')) {
+                try {
+                    $sensors = Get-CimInstance -Namespace $ns -ClassName Sensor -Filter "SensorType='Temperature'" -ErrorAction Stop
+                    foreach ($s in $sensors) {
+                        $n = [string]$s.Name
+                        $v = [double]$s.Value
+                        if ($v -le 10 -or $v -ge 125) { continue }
+                        if ($n -match '(?i)core\s*\(tctl|tctl|tdie|cpu package|package|\bcpu\b') {
+                            $temp = [int][Math]::Round($v)
+                            Write-CpuDiagOnce "Admin=$isAdmin Method=WMI($ns) Sensor='$n=$temp'"
+                            return $temp
+                        }
+                    }
+                } catch {}
+            }
+
+            # Nivel 2: Libreria portable opcional (.\libs\LibreHardwareMonitorLib.dll) mantenida abierta en $script:LhmComputer
+            if ($isAdmin) {
+                $dllCandidates = @()
+                if (-not [string]::IsNullOrWhiteSpace($BaseDir)) {
+                    $dllCandidates += (Join-Path $BaseDir 'libs\LibreHardwareMonitorLib.dll')
+                }
+                if (Test-Path 'C:\JKM_FanDisp') {
+                    $dllCandidates += 'C:\JKM_FanDisp\LibreHardwareMonitorLib.dll'
+                }
+
+                $dllPath = $dllCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+                if ($dllPath) {
+                    try {
+                        if ($null -eq $script:LhmComputer) {
+                            $dllDir = Split-Path -Parent $dllPath
+                            [LibsAssemblyResolver]::Register($dllDir)
+                            Get-ChildItem -Path $dllDir -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
+                                try { Unblock-File -Path $_.FullName -ErrorAction SilentlyContinue } catch {}
+                            }
+                            [void][System.Reflection.Assembly]::LoadFrom($dllPath)
+                            $comp = New-Object LibreHardwareMonitor.Hardware.Computer
+                            $comp.IsCpuEnabled = $true
+                            $comp.IsMotherboardEnabled = $true
+                            $comp.Open()
+                            $script:LhmComputer = $comp
+                        }
+                        if ($null -ne $script:LhmComputer) {
+                            $diagMethod = 'LHM'
+                            $coreSum = 0.0
+                            $coreCnt = 0
+                            $mbCpuTemp = $null
+                            foreach ($hw in $script:LhmComputer.Hardware) {
+                                $ht = $hw.HardwareType.ToString()
+                                if ($ht -ne 'Cpu' -and $ht -ne 'Motherboard') { continue }
+                                if ($ht -eq 'Cpu') { $diagHw = [string]$hw.Name }
+                                $hw.Update()
+                                $allSensors = @()
+                                if ($hw.Sensors) { $allSensors += $hw.Sensors }
+                                if ($hw.SubHardware) {
+                                    foreach ($sub in $hw.SubHardware) {
+                                        try { $sub.Update() } catch {}
+                                        if ($sub.Sensors) { $allSensors += $sub.Sensors }
+                                    }
+                                }
+                                foreach ($s in $allSensors) {
+                                    if ($s.SensorType.ToString() -ne 'Temperature' -or $null -eq $s.Value) { continue }
+                                    $v = [double]$s.Value
+                                    if ($ht -eq 'Cpu') {
+                                        $diagSensors += "$($s.Name)=$([Math]::Round($v,1))"
+                                        if ($v -le 0 -or $v -ge 125) { continue }
+                                        if ([string]$s.Name -match '(?i)core\s*\(tctl|tctl|tdie|cpu package|package') {
+                                            $temp = [int][Math]::Round($v)
+                                            Write-CpuDiagOnce "Admin=$isAdmin Method=LHM HW='$diagHw' Sensors=[$($diagSensors -join '; ')] Result=$temp"
+                                            return $temp
+                                        }
+                                        if ($v -gt 10) {
+                                            $coreSum += $v
+                                            $coreCnt++
+                                        }
+                                    } elseif ($ht -eq 'Motherboard' -and $v -gt 10 -and $v -lt 125) {
+                                        if ([string]$s.Name -match '(?i)\bcpu\b' -and $null -eq $mbCpuTemp) {
+                                            $mbCpuTemp = [int][Math]::Round($v)
+                                        }
+                                    }
+                                }
+                            }
+                            if ($coreCnt -gt 0) {
+                                $temp = [int][Math]::Round($coreSum / $coreCnt)
+                                Write-CpuDiagOnce "Admin=$isAdmin Method=LHM-Avg HW='$diagHw' Sensors=[$($diagSensors -join '; ')] Result=$temp"
+                                return $temp
+                            }
+                            if ($null -ne $mbCpuTemp) {
+                                Write-CpuDiagOnce "Admin=$isAdmin Method=LHM-MB HW='$diagHw' Result=$mbCpuTemp"
+                                return $mbCpuTemp
+                            }
+                            $pawnOk = $null -ne (Get-Service -Name 'PawnIO' -ErrorAction SilentlyContinue)
+                            if (-not $pawnOk) {
+                                $diagErr = 'Driver PawnIO no instalado (requerido por LHM 0.9.6 con HVCI; ejecuta Instalar.bat como Admin)'
+                            }
+                        }
+                    } catch {
+                        $diagMethod = 'LHM-Err'
+                        $diagErr = $_.Exception.Message
+                    }
+                } else {
+                    $diagErr = 'LibreHardwareMonitorLib.dll no encontrada'
+                }
+            }
+
+            # Nivel 3: Sensor nativo de Windows (MSAcpi_ThermalZoneTemperature o Thermal Zone Information)
+            try {
+                $tz = Get-CimInstance -Namespace root\WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | Select-Object -First 1
+                if ($tz -and $tz.CurrentTemperature -gt 2732) {
+                    $c = [Math]::Round(($tz.CurrentTemperature / 10.0) - 273.15)
+                    if ($c -gt 10 -and $c -lt 125) {
+                        $temp = [int]$c
+                        Write-CpuDiagOnce "Admin=$isAdmin Method=ACPI Result=$temp"
+                        return $temp
+                    }
+                }
+            } catch {}
+
+            try {
+                $samples = (Get-Counter '\Thermal Zone Information(*)\Temperature' -ErrorAction Stop).CounterSamples
+                foreach ($s in $samples) {
+                    $raw = [double]$s.CookedValue
+                    if ($raw -gt 273.15) { $raw = $raw - 273.15 }
+                    if ($raw -gt 10 -and $raw -lt 125) {
+                        $temp = [int][Math]::Round($raw)
+                        Write-CpuDiagOnce "Admin=$isAdmin Method=ThermalCounter Result=$temp"
+                        return $temp
+                    }
+                }
+            } catch {}
+        } catch {
+            $diagErr = $_.Exception.Message
+        }
+
+        Write-CpuDiagOnce "Admin=$isAdmin Method=$diagMethod HW='$diagHw' Sensors=[$($diagSensors -join '; ')] Result=null Err='$diagErr'"
+        return $temp
+    }
 
     # Inicializar PerformanceCounter de CPU una sola vez dentro del Runspace
     if ($null -eq $script:CpuCounter) {
@@ -1512,33 +1715,49 @@ $script:HwPollScript = {
         } catch {}
     }
 
-    # Temperatura de CPU (Ryzen 7 5700X) y respaldo GPU via WMI (LibreHardwareMonitor / OpenHardwareMonitor / HWiNFO / ACPI)
-    $cpuTempC = $null
-    foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor', 'root\HWiNFO')) {
-        if ($null -ne $cpuTempC -and $null -ne $gpuTempC) { break }
-        try {
-            $sensors = Get-CimInstance -Namespace $ns -ClassName Sensor -Filter "SensorType='Temperature'" -ErrorAction Stop
-            foreach ($s in $sensors) {
-                $n = [string]$s.Name
-                $v = [double]$s.Value
-                if ($v -le 0 -or $v -ge 130) { continue }
-                if ($null -eq $cpuTempC -and ($n -match '(?i)core\s*\(tctl|tctl|tdie|cpu package|package|\bcpu\b')) {
-                    $cpuTempC = [int][Math]::Round($v)
-                } elseif ($null -eq $gpuTempC -and ($n -match '(?i)gpu core|gpu temp|\bgpu\b')) {
-                    $gpuTempC = [int][Math]::Round($v)
+    # Temperatura de CPU universal (cadena de 3 niveles sin errores) y respaldo GPU WMI
+    $cpuTempC = Get-CpuTemperature -BaseDir $ScriptDir
+    if ($null -eq $gpuTempC) {
+        foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor', 'root\HWiNFO')) {
+            if ($null -ne $gpuTempC) { break }
+            try {
+                $sensors = Get-CimInstance -Namespace $ns -ClassName Sensor -Filter "SensorType='Temperature'" -ErrorAction Stop
+                foreach ($s in $sensors) {
+                    $v = [double]$s.Value
+                    if ($v -gt 10 -and $v -lt 125 -and ([string]$s.Name -match '(?i)gpu core|gpu temp|\bgpu\b')) {
+                        $gpuTempC = [int][Math]::Round($v)
+                        break
+                    }
+                }
+            } catch {}
+        }
+    }
+
+    # Velocidad de Red en tiempo real (Get-NetAdapterStatistics entre ciclos)
+    $netDownBps = $null
+    $netUpBps   = $null
+    try {
+        $stats = Get-NetAdapterStatistics -ErrorAction SilentlyContinue
+        if ($stats) {
+            $rxTotal = [double]0
+            $txTotal = [double]0
+            foreach ($st in $stats) {
+                $rxTotal += [double]$st.ReceivedBytes
+                $txTotal += [double]$st.SentBytes
+            }
+            $nowUtc = [DateTime]::UtcNow
+            if ($null -ne $script:PrevNetTime) {
+                $dtSec = ($nowUtc - $script:PrevNetTime).TotalSeconds
+                if ($dtSec -gt 0.25) {
+                    $netDownBps = [Math]::Max(0.0, ($rxTotal - $script:PrevNetRx) / $dtSec)
+                    $netUpBps   = [Math]::Max(0.0, ($txTotal - $script:PrevNetTx) / $dtSec)
                 }
             }
-        } catch {}
-    }
-    if ($null -eq $cpuTempC) {
-        try {
-            $tz = Get-CimInstance -Namespace root\WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | Select-Object -First 1
-            if ($tz -and $tz.CurrentTemperature -gt 2732) {
-                $c = [Math]::Round(($tz.CurrentTemperature / 10.0) - 273.15)
-                if ($c -gt 10 -and $c -lt 125) { $cpuTempC = [int]$c }
-            }
-        } catch {}
-    }
+            $script:PrevNetRx   = $rxTotal
+            $script:PrevNetTx   = $txTotal
+            $script:PrevNetTime = $nowUtc
+        }
+    } catch {}
 
     return [PSCustomObject]@{
         CpuPct     = $cpuPct
@@ -1548,6 +1767,8 @@ $script:HwPollScript = {
         GpuPct     = $gpuPct
         CpuTempC   = $cpuTempC
         GpuTempC   = $gpuTempC
+        NetDownBps = $netDownBps
+        NetUpBps   = $netUpBps
     }
 }
 
@@ -1563,6 +1784,8 @@ $script:HwState = [PSCustomObject]@{
     GpuPct     = $null
     CpuTempC   = $null
     GpuTempC   = $null
+    NetDownBps = $null
+    NetUpBps   = $null
 }
 
 function Start-HardwareRefresh {
@@ -1570,7 +1793,7 @@ function Start-HardwareRefresh {
     try {
         $ps = [PowerShell]::Create()
         $ps.Runspace = $script:HwRunspace
-        [void]$ps.AddScript($script:HwPollScript)
+        [void]$ps.AddScript($script:HwPollScript).AddArgument($script:ScriptDir).AddArgument($script:StartupLogPath)
         $script:HwJobPs = $ps
         $script:HwJobHandle = $ps.BeginInvoke()
     } catch {
@@ -1795,14 +2018,28 @@ $expandedHeight  = 238.0
             <StackPanel Orientation="Vertical">
                 <!-- FILA COMPACTA ULTRA-FINA (34px) + OVERLAY TEMPORAL DE VOLUMEN -->
                 <Grid Height="32">
-                <StackPanel Orientation="Horizontal" Height="32" Margin="5,0,6,0" VerticalAlignment="Center">
-                    <!-- Bloque multimedia compacto (oculto por defecto hasta detectar sesion activa) -->
-                    <StackPanel x:Name="CompactMediaSection" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed" Opacity="0">
-                        <StackPanel.LayoutTransform>
+                <Grid Height="32" Margin="6,0,14,0" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Bloque multimedia compacto (oculto por defecto hasta detectar sesion activa; solo titulo/artista es flexible) -->
+                    <Grid x:Name="CompactMediaSection" Grid.Column="0" VerticalAlignment="Center" Visibility="Collapsed" Opacity="0">
+                        <Grid.LayoutTransform>
                             <ScaleTransform x:Name="CompactMediaScale" ScaleX="0" ScaleY="1"/>
-                        </StackPanel.LayoutTransform>
+                        </Grid.LayoutTransform>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
                         <!-- Mini caratula 24x24 redondeada + badge vectorial de plataforma 12x12 -->
-                        <Grid Width="26" Height="26" VerticalAlignment="Center" ClipToBounds="False">
+                        <Grid Grid.Column="0" Width="26" Height="26" VerticalAlignment="Center" ClipToBounds="False">
                             <Border Width="24" Height="24" CornerRadius="7" Background="#CC121215" BorderBrush="#1FFFFFFF" BorderThickness="0.6" HorizontalAlignment="Left" VerticalAlignment="Center" SnapsToDevicePixels="True">
                                 <Grid Width="24" Height="24">
                                     <TextBlock x:Name="ArtFallback" Text="&#x266B;" Foreground="#9CA3AF" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -1822,26 +2059,27 @@ $expandedHeight  = 238.0
                             </Border>
                         </Grid>
 
-                        <!-- Titulo / Artista compacto -->
-                        <StackPanel VerticalAlignment="Center" Margin="7,0,6,0" MaxWidth="148">
+                        <!-- Titulo / Artista compacto (unica columna flexible) -->
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,5,0" MaxWidth="130">
                             <TextBlock x:Name="CompactTitle" Text="Sin reproduccion" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="11.5" LineHeight="13" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                             <TextBlock x:Name="CompactArtist" Text="Spotify / YouTube Music" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="10" LineHeight="11.5" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
 
-                        <!-- Controles rapidos compactos -->
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <!-- Controles rapidos compactos + boton de bucle multi-estado -->
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="BtnPrev" Style="{StaticResource MediaBtn}" Content="&#x23EE;"/>
                             <Button x:Name="BtnPlay" Style="{StaticResource MediaBtn}" Content="&#x25B6;" FontSize="11" Margin="1,0,1,0"/>
                             <Button x:Name="BtnNext" Style="{StaticResource MediaBtn}" Content="&#x23ED;"/>
+                            <Button x:Name="BtnLoop" Style="{StaticResource MediaBtn}" Width="Auto" MinWidth="22" Padding="4,0" Margin="1,0,0,0" Foreground="#71717A" Content="&#x1F501;" FontSize="10" ToolTip="Bucle: Apagado"/>
                         </StackPanel>
 
                         <!-- Separador sutil -->
-                        <Border Width="1" Height="16" Background="#1FFFFFFF" VerticalAlignment="Center" Margin="5,0,6,0"/>
-                    </StackPanel>
+                        <Border Grid.Column="3" Width="1" Height="16" Background="#1FFFFFFF" VerticalAlignment="Center" Margin="5,0,6,0"/>
+                    </Grid>
 
                     <!-- Telemetria ultra-compacta CPU / RAM / GPU -->
-                    <Border x:Name="CompactHwPill" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="7,3" VerticalAlignment="Center" Margin="0">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border x:Name="CompactHwPill" Grid.Column="1" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="10,3,11,3" MinWidth="162" VerticalAlignment="Center" Margin="0">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                             <TextBlock Text="CPU " Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center"/>
                             <TextBlock x:Name="CompactCpuPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                             <TextBlock Text="  RAM " Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center"/>
@@ -1851,38 +2089,31 @@ $expandedHeight  = 238.0
                         </StackPanel>
                     </Border>
 
-                    <!-- Pildora interna minimalista Gemini (bajo demanda: oculta por defecto) -->
-                    <Border x:Name="CompactGeminiPill" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="6,3,7,3" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
-                                <Canvas Width="24" Height="24">
-                                    <Path Data="M 12,1.5 C 12.6,7.8 16.2,11.4 22.5,12 C 16.2,12.6 12.6,16.2 12,22.5 C 11.4,16.2 7.8,12.6 1.5,12 C 7.8,11.4 11.4,7.8 12,1.5 Z" Fill="{StaticResource GemBarBrush}"/>
-                                </Canvas>
-                            </Viewbox>
-                            <Border Width="34" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" ClipToBounds="True">
-                                <Border x:Name="CompactGeminiBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource GemBarBrush}"/>
-                            </Border>
-                            <TextBlock x:Name="CompactGeminiPct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center" Margin="5,0,0,0"/>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Pildora interna Claude (asterisco radial terracota #D97757, oculta sin ~/.claude) -->
-                    <Border x:Name="CompactClaudePill" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="6,3,7,3" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
-                                <Canvas Width="24" Height="24">
-                                    <Path Data="M 12,2.5 L 12,21.5 M 3.8,7.2 L 20.2,16.8 M 20.2,7.2 L 3.8,16.8 M 2.5,12 L 21.5,12" Stroke="#D97757" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                </Canvas>
-                            </Viewbox>
-                            <Border Width="34" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" ClipToBounds="True">
-                                <Border x:Name="CompactClaudeBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource CldBarBrush}"/>
-                            </Border>
-                            <TextBlock x:Name="CompactClaudePct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center" Margin="5,0,0,0"/>
+                    <!-- Pildora compacta unificada de IA dual (✦ 94% | ✳ 80%, sin recortes) -->
+                    <Border x:Name="CompactAiPill" Grid.Column="2" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="12,3,14,3" MinWidth="68" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <StackPanel x:Name="CompactGemGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                                <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M 12,1.5 C 12.6,7.8 16.2,11.4 22.5,12 C 16.2,12.6 12.6,16.2 12,22.5 C 11.4,16.2 7.8,12.6 1.5,12 C 7.8,11.4 11.4,7.8 12,1.5 Z" Fill="{StaticResource VolBarBrush}"/>
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock x:Name="CompactGeminiPct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" Padding="0,0,2,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <TextBlock x:Name="CompactAiSep" Text="|" Foreground="#52525B" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" Margin="6,0,6,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                            <StackPanel x:Name="CompactCldGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                                <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M 12,2.5 L 12,21.5 M 3.8,7.2 L 20.2,16.8 M 20.2,7.2 L 3.8,16.8 M 2.5,12 L 21.5,12" Stroke="#F59E0B" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock x:Name="CompactClaudePct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" Padding="0,0,2,0" VerticalAlignment="Center"/>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 
                     <!-- Mini pildora discreta de bateria Bluetooth (oculta si no hay dispositivos conectados) -->
-                    <Border x:Name="CompactBtPill" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="6,3,7,3" VerticalAlignment="Center">
+                    <Border x:Name="CompactBtPill" Grid.Column="3" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="8,3,10,3" MinWidth="54" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
                                 <Canvas Width="24" Height="24">
@@ -1892,7 +2123,7 @@ $expandedHeight  = 238.0
                             <TextBlock x:Name="CompactBtPct" Text="--%" Foreground="#D4D4D8" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Border>
-                </StackPanel>
+                </Grid>
 
                 <!-- Indicador contextual temporal de volumen (~1.5s al girar la rueda del mouse) -->
                 <Border x:Name="CompactVolOverlay" Visibility="Collapsed" Background="#F208080A" CornerRadius="16" Padding="12,0" VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
@@ -1984,8 +2215,8 @@ $expandedHeight  = 238.0
                                 </StackPanel>
                             </Border>
 
-                            <!-- Tarjeta Claude (oculta mientras no exista ~/.claude) -->
-                            <Border x:Name="DetailClaudeCard" Grid.Column="2" Width="180" Visibility="Collapsed" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" CornerRadius="10" Padding="9,6">
+                            <!-- Tarjeta Claude (oculta mientras claude.exe no este activo) -->
+                            <Border x:Name="DetailClaudeCard" Grid.Column="2" Visibility="Collapsed" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" CornerRadius="10" Padding="9,6">
                                 <StackPanel>
                                     <Grid>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
@@ -2006,12 +2237,16 @@ $expandedHeight  = 238.0
                             </Border>
                         </Grid>
 
-                        <!-- Tarjeta Sistema: CPU, RAM (GB), GPU y Temperaturas -->
+                        <!-- Tarjeta Sistema: CPU, RAM (GB), GPU (temperaturas y Red en encabezado) -->
                         <Border x:Name="DetailSystemCard" Margin="0,0,0,0" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" CornerRadius="10" Padding="9,6">
-                            <StackPanel>
+                            <StackPanel Grid.IsSharedSizeScope="True">
                                 <Grid Margin="0,0,0,5">
-                                    <TextBlock Text="Sistema" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="10.5" HorizontalAlignment="Left"/>
-                                    <TextBlock x:Name="DetailSystemTemps" Text="" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right"/>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Sistema" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="10.5" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock x:Name="DetailSystemTemps" Grid.Column="1" Text="" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 </Grid>
 
                                 <!-- Fila CPU -->
@@ -2019,13 +2254,13 @@ $expandedHeight  = 238.0
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="30"/>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="SysValCol"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="CPU" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                                     <Border x:Name="DetailCpuTrack" Grid.Column="1" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" Margin="4,0,8,0" ClipToBounds="True">
                                         <Border x:Name="DetailCpuBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource HwBarBrush}"/>
                                     </Border>
-                                    <TextBlock x:Name="DetailCpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="DetailCpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" MinWidth="70" Padding="0,0,4,0" TextAlignment="Right" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
                                 </Grid>
 
                                 <!-- Fila RAM -->
@@ -2033,13 +2268,13 @@ $expandedHeight  = 238.0
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="30"/>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="SysValCol"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="RAM" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                                     <Border x:Name="DetailRamTrack" Grid.Column="1" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" Margin="4,0,8,0" ClipToBounds="True">
                                         <Border x:Name="DetailRamBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource HwBarBrush}"/>
                                     </Border>
-                                    <TextBlock x:Name="DetailRamVal" Grid.Column="2" Text="-- / -- GB" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="DetailRamVal" Grid.Column="2" Text="-- / -- GB" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" MinWidth="70" Padding="0,0,4,0" TextAlignment="Right" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
                                 </Grid>
 
                                 <!-- Fila GPU -->
@@ -2047,13 +2282,13 @@ $expandedHeight  = 238.0
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="30"/>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="SysValCol"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="GPU" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                                     <Border x:Name="DetailGpuTrack" Grid.Column="1" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" Margin="4,0,8,0" ClipToBounds="True">
                                         <Border x:Name="DetailGpuBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource HwBarBrush}"/>
                                     </Border>
-                                    <TextBlock x:Name="DetailGpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="DetailGpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" MinWidth="70" Padding="0,0,4,0" TextAlignment="Right" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -2107,15 +2342,16 @@ $compactArtist    = $window.FindName('CompactArtist')
 $btnPrev          = $window.FindName('BtnPrev')
 $btnPlay          = $window.FindName('BtnPlay')
 $btnNext          = $window.FindName('BtnNext')
+$btnLoop          = $window.FindName('BtnLoop')
 $compactCpuPct    = $window.FindName('CompactCpuPct')
 $compactRamPct    = $window.FindName('CompactRamPct')
 $compactGpuPct    = $window.FindName('CompactGpuPct')
-$compactGemPill   = $window.FindName('CompactGeminiPill')
+$compactAiPill    = $window.FindName('CompactAiPill')
+$compactGemGroup  = $window.FindName('CompactGemGroup')
 $compactGemPct    = $window.FindName('CompactGeminiPct')
-$compactGemBar    = $window.FindName('CompactGeminiBar')
-$compactCldPill   = $window.FindName('CompactClaudePill')
+$compactAiSep     = $window.FindName('CompactAiSep')
+$compactCldGroup  = $window.FindName('CompactCldGroup')
 $compactCldPct    = $window.FindName('CompactClaudePct')
-$compactCldBar    = $window.FindName('CompactClaudeBar')
 $detailTitle      = $window.FindName('DetailTitle')
 $detailSub        = $window.FindName('DetailSub')
 $detailSourceBdgB = $window.FindName('DetailSourceBadgeBorder')
@@ -2170,6 +2406,43 @@ $script:CurrentExpandedHeight = 136.0
 $script:IsMediaVisible = $null
 $script:LastAgProcState = $null
 $script:LastCldProcState = $null
+$script:LoopMode = 0 # 0=Apagado, 1=1 vez, 2=2 veces, 3=Infinito
+$script:LastLoopSeekUtc = [DateTime]::MinValue
+$script:LoopOffFg    = $script:BrushConverter.ConvertFromString('#71717A')
+$script:LoopActiveFg = $script:BrushConverter.ConvertFromString('#4B89FF')
+$script:LoopActiveBg = $script:BrushConverter.ConvertFromString('#24008599')
+$script:SymLoopAll   = [char]::ConvertFromUtf32(0x1F501)
+$script:SymLoopOne   = [char]::ConvertFromUtf32(0x1F502)
+$script:SymInfinity  = [string][char]0x221E
+
+function Update-LoopButtonUI {
+    switch ($script:LoopMode) {
+        1 {
+            $btnLoop.Content    = "$($script:SymLoopOne) 1"
+            $btnLoop.Foreground = $script:LoopActiveFg
+            $btnLoop.Background = $script:LoopActiveBg
+            $btnLoop.ToolTip    = 'Bucle: Repetir 1 vez'
+        }
+        2 {
+            $btnLoop.Content    = "$($script:SymLoopOne) 2"
+            $btnLoop.Foreground = $script:LoopActiveFg
+            $btnLoop.Background = $script:LoopActiveBg
+            $btnLoop.ToolTip    = 'Bucle: Repetir 2 veces'
+        }
+        3 {
+            $btnLoop.Content    = "$($script:SymLoopAll) $($script:SymInfinity)"
+            $btnLoop.Foreground = $script:LoopActiveFg
+            $btnLoop.Background = $script:LoopActiveBg
+            $btnLoop.ToolTip    = 'Bucle: Infinito'
+        }
+        default {
+            $btnLoop.Content    = $script:SymLoopAll
+            $btnLoop.Foreground = $script:LoopOffFg
+            $btnLoop.Background = $script:BrushTransparent
+            $btnLoop.ToolTip    = 'Bucle: Apagado'
+        }
+    }
+}
 
 function Update-ExpandedHeight {
     $mediaVisible = ($detailMediaSec.Visibility -eq [System.Windows.Visibility]::Visible)
@@ -2179,7 +2452,7 @@ function Update-ExpandedHeight {
     $h = 136.0
     if ($mediaVisible) { $h += 40.0 }
     if ($seekVisible)  { $h += 18.0 }
-    if ($aiVisible)    { $h += 62.0 }
+    if ($aiVisible)    { $h += 66.0 }
     if ($btCount -gt 0) { $h += (36.0 + ($btCount * 19.0)) }
     $script:CurrentExpandedHeight = $h
 
@@ -2890,6 +3163,26 @@ $updateMediaUI = {
     Set-MediaSectionVisible -Visible ([bool]$snap.HasSession) -Immediate ($null -eq $script:IsMediaVisible)
     Update-MediaSeekUI -Snap $snap
 
+    # Logica de repeticion automatica por posicion (1 vez, 2 veces y respaldo universal de infinito)
+    if ($script:LoopMode -gt 0 -and $snap.HasSession -and $snap.IsPlaying -and $snap.HasTimeline -and $snap.TrackKey -eq $script:LastTrackKey) {
+        $durTicks = $snap.EndTicks - $snap.StartTicks
+        if ($durTicks -gt ([TimeSpan]::FromSeconds(4).Ticks)) {
+            $remSec = [TimeSpan]::FromTicks($snap.EndTicks - $snap.PosTicks).TotalSeconds
+            $sinceLast = ([DateTime]::UtcNow - $script:LastLoopSeekUtc).TotalSeconds
+            if ($remSec -le 1.5 -and $sinceLast -ge 3.5) {
+                $script:LastLoopSeekUtc = [DateTime]::UtcNow
+                Invoke-MediaSeek -PositionTicks $snap.StartTicks
+                if ($script:LoopMode -eq 2) {
+                    $script:LoopMode = 1
+                    Update-LoopButtonUI
+                } elseif ($script:LoopMode -eq 1) {
+                    $script:LoopMode = 0
+                    Update-LoopButtonUI
+                }
+            }
+        }
+    }
+
     # Si aun no tenemos caratula para la pista actual y WinRT acaba de entregarla o el cache la tiene, aplicarla
     if ($snap.TrackKey -eq $script:LastTrackKey -and -not $script:HasArtForCurrentTrack) {
         if ($null -ne $snap.ThumbImage) {
@@ -2906,7 +3199,13 @@ $updateMediaUI = {
     $script:LastMediaKey = $mediaKey
 
     if ($snap.TrackKey -ne $script:LastTrackKey) {
+        $hadPreviousTrack = -not [string]::IsNullOrWhiteSpace($script:LastTrackKey)
         $script:LastTrackKey = $snap.TrackKey
+        if ($hadPreviousTrack -and $script:LoopMode -ne 0) {
+            $script:LoopMode = 0
+            Set-NativeRepeatMode -Mode 'None'
+            Update-LoopButtonUI
+        }
         $script:HasArtForCurrentTrack = $false
         if ($null -ne $snap.ThumbImage) {
             $artImage.Source = $snap.ThumbImage
@@ -2998,8 +3297,10 @@ $updateAiUI = {
         $showClaude = $true
     }
 
-    $compactGemPill.Visibility = if ($showGemini) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-    $compactCldPill.Visibility = if ($showClaude) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $compactGemGroup.Visibility = if ($showGemini) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $compactCldGroup.Visibility = if ($showClaude) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $compactAiSep.Visibility    = if ($showGemini -and $showClaude) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $compactAiPill.Visibility   = if ($showGemini -or $showClaude)  { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
 
     if ($showGemini -or $showClaude) {
         $detailAiGrid.Visibility = [System.Windows.Visibility]::Visible
@@ -3014,8 +3315,8 @@ $updateAiUI = {
         $detailCldCard.Visibility  = [System.Windows.Visibility]::Visible
         $detailGemCol.Width        = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
         $detailCldSpacer.Width     = [System.Windows.GridLength]::new(8)
-        $detailCldCol.Width        = [System.Windows.GridLength]::Auto
-        $detailCldCard.Width       = 180
+        $detailCldCol.Width        = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        $detailCldCard.Width       = [double]::NaN
     } elseif ($showGemini) {
         $detailGemCard.Visibility  = [System.Windows.Visibility]::Visible
         $detailCldCard.Visibility  = [System.Windows.Visibility]::Collapsed
@@ -3035,16 +3336,13 @@ $updateAiUI = {
         $detailCldSpacer.Width     = [System.Windows.GridLength]::new(0)
     }
 
-    $compactMaxW = 34.0
-    $gemDetailMaxW = if ($detailGemTrack.ActualWidth -gt 20) { $detailGemTrack.ActualWidth } elseif ($showClaude) { 160.0 } else { 320.0 }
-    $cldDetailMaxW = if ($detailCldTrack.ActualWidth -gt 20) { $detailCldTrack.ActualWidth } elseif ($showGemini) { 160.0 } else { 320.0 }
+    $gemDetailMaxW = if ($detailGemTrack.ActualWidth -gt 20) { $detailGemTrack.ActualWidth } elseif ($showClaude) { 165.0 } else { 320.0 }
+    $cldDetailMaxW = if ($detailCldTrack.ActualWidth -gt 20) { $detailCldTrack.ActualWidth } elseif ($showGemini) { 165.0 } else { 320.0 }
 
     if ($showGemini -and $gem.Available -and $null -ne $gem.Percent) {
         $p = [Math]::Max(0, [Math]::Min(100, [int]$gem.Percent))
         $gBrush = Get-AiEnergyBrush -RemainingPct $p
         $compactGemPct.Text = "$p%"
-        $compactGemBar.Width = [Math]::Round($compactMaxW * ($p / 100.0))
-        $compactGemBar.Background = $gBrush
         $detailGemPct.Text = "$p%"
         $detailGemBar.Width = [Math]::Round($gemDetailMaxW * ($p / 100.0))
         $detailGemBar.Background = $gBrush
@@ -3052,7 +3350,6 @@ $updateAiUI = {
         $detailGemMeta.Text = $gem.Detail
     } else {
         $compactGemPct.Text = '--'
-        $compactGemBar.Width = 0
         $detailGemPct.Text = '--'
         $detailGemBar.Width = 0
         $detailGemTitle.Text = 'Gemini'
@@ -3063,8 +3360,6 @@ $updateAiUI = {
         $p = [Math]::Max(0, [Math]::Min(100, [int]$cld.Percent))
         $cBrush = Get-AiEnergyBrush -RemainingPct $p
         $compactCldPct.Text = "$p%"
-        $compactCldBar.Width = [Math]::Round($compactMaxW * ($p / 100.0))
-        $compactCldBar.Background = $cBrush
         $detailCldPct.Text = "$p%"
         $detailCldBar.Width = [Math]::Round($cldDetailMaxW * ($p / 100.0))
         $detailCldBar.Background = $cBrush
@@ -3072,7 +3367,6 @@ $updateAiUI = {
         $detailCldMeta.Text = $cld.Detail
     } else {
         $compactCldPct.Text = '--'
-        $compactCldBar.Width = 0
         $detailCldPct.Text = '--'
         $detailCldBar.Width = 0
         $detailCldTitle.Text = 'Claude'
@@ -3166,10 +3460,28 @@ $updateHwUI = {
     $compactRamPct.Text = $ramStr
     $compactGpuPct.Text = $gpuStr
 
-    $tempParts = @()
-    if ($null -ne $hw.CpuTempC) { $tempParts += "CPU $($hw.CpuTempC)${deg}C" }
-    if ($null -ne $hw.GpuTempC) { $tempParts += "GPU $($hw.GpuTempC)${deg}C" }
-    $detailSysTemps.Text = ($tempParts -join "  $dot  ")
+    $downArrow = [char]0x2193
+    $upArrow   = [char]0x2191
+    $downTxt = if ($null -ne $hw.NetDownBps) {
+        if ($hw.NetDownBps -ge 1048576.0) {
+            '{0:0.0} MB/s' -f ($hw.NetDownBps / 1048576.0)
+        } else {
+            '{0:0} KB/s' -f ($hw.NetDownBps / 1024.0)
+        }
+    } else { '0 KB/s' }
+    $upTxt = if ($null -ne $hw.NetUpBps) {
+        if ($hw.NetUpBps -ge 1048576.0) {
+            '{0:0.0} MB/s' -f ($hw.NetUpBps / 1048576.0)
+        } else {
+            '{0:0} KB/s' -f ($hw.NetUpBps / 1024.0)
+        }
+    } else { '0 KB/s' }
+
+    $headerParts = @()
+    if ($null -ne $hw.CpuTempC) { $headerParts += "CPU $($hw.CpuTempC)${deg}C" }
+    if ($null -ne $hw.GpuTempC) { $headerParts += "GPU $($hw.GpuTempC)${deg}C" }
+    $headerParts += "$downArrow $downTxt $upArrow $upTxt"
+    $detailSysTemps.Text = ($headerParts -join " $([char]0x00B7) ")
 
     $cpuW = if ($detailCpuTrack.ActualWidth -gt 20) { $detailCpuTrack.ActualWidth } else { 180.0 }
     $ramW = if ($detailRamTrack.ActualWidth -gt 20) { $detailRamTrack.ActualWidth } else { 180.0 }
@@ -3177,10 +3489,10 @@ $updateHwUI = {
 
     if ($null -ne $hw.CpuPct) {
         $detailCpuBar.Width = [Math]::Round($cpuW * ($hw.CpuPct / 100.0))
-        $detailCpuVal.Text  = if ($null -ne $hw.CpuTempC) { "$($hw.CpuPct)%  $($hw.CpuTempC)${deg}C" } else { "$($hw.CpuPct)%" }
+        $detailCpuVal.Text  = "$($hw.CpuPct)%"
     } else {
         $detailCpuBar.Width = 0
-        $detailCpuVal.Text  = if ($null -ne $hw.CpuTempC) { "--%  $($hw.CpuTempC)${deg}C" } else { '--%' }
+        $detailCpuVal.Text  = '--%'
     }
 
     if ($null -ne $hw.RamPct -and $null -ne $hw.RamUsedGb -and $null -ne $hw.RamTotalGb) {
@@ -3195,10 +3507,10 @@ $updateHwUI = {
 
     if ($null -ne $hw.GpuPct) {
         $detailGpuBar.Width = [Math]::Round($gpuW * ($hw.GpuPct / 100.0))
-        $detailGpuVal.Text  = if ($null -ne $hw.GpuTempC) { "$($hw.GpuPct)%  $($hw.GpuTempC)${deg}C" } else { "$($hw.GpuPct)%" }
+        $detailGpuVal.Text  = "$($hw.GpuPct)%"
     } else {
         $detailGpuBar.Width = 0
-        $detailGpuVal.Text  = if ($null -ne $hw.GpuTempC) { "--%  $($hw.GpuTempC)${deg}C" } else { '--%' }
+        $detailGpuVal.Text  = '--%'
     }
 }
 
@@ -3308,6 +3620,16 @@ $updateBtUI = {
 $btnPrev.Add_Click({ Invoke-MediaCommand -Action 'Previous'; & $updateMediaUI })
 $btnPlay.Add_Click({ Invoke-MediaCommand -Action 'Toggle';   & $updateMediaUI })
 $btnNext.Add_Click({ Invoke-MediaCommand -Action 'Next';     & $updateMediaUI })
+$btnLoop.Add_Click({
+    $script:LoopMode = ($script:LoopMode + 1) % 4
+    $script:LastLoopSeekUtc = [DateTime]::MinValue
+    if ($script:LoopMode -eq 3) {
+        Set-NativeRepeatMode -Mode 'Track'
+    } else {
+        Set-NativeRepeatMode -Mode 'None'
+    }
+    Update-LoopButtonUI
+})
 
 $miPlayPause.Add_Click({ Invoke-MediaCommand -Action 'Toggle';   & $updateMediaUI })
 $miNext.Add_Click({      Invoke-MediaCommand -Action 'Next';     & $updateMediaUI })
