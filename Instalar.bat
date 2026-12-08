@@ -46,8 +46,8 @@ echo ==================================================
 echo.
 
 :: Cerrar instancia previa si existe
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match '-File\s+\"?[^\"'']*ai_monitor\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
-timeout /t 1 /nobreak >nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*-File*ai_monitor.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+ping 127.0.0.1 -n 2 >nul
 
 if not exist "%DEST%" mkdir "%DEST%"
 copy /Y "%SRC%ai_monitor.ps1" "%DEST%\ai_monitor.ps1" >nul
@@ -55,7 +55,7 @@ copy /Y "%SRC%launch_hidden.vbs" "%DEST%\launch_hidden.vbs" >nul
 if exist "%SRC%creaisland.ico" copy /Y "%SRC%creaisland.ico" "%DEST%\creaisland.ico" >nul
 if exist "%SRC%libs" (
     if not exist "%DEST%\libs" mkdir "%DEST%\libs"
-    xcopy /Y /E /Q "%SRC%libs\*" "%DEST%\libs\" >nul
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Copy-Item -Path '%SRC%libs\*' -Destination '%DEST%\libs\' -Recurse -Force -ErrorAction SilentlyContinue; Get-ChildItem -Path '%DEST%\libs' -Filter '*.dll' -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue" >nul 2>&1
 )
 
 :: Eliminar acceso directo antiguo en shell:startup para evitar doble arranque

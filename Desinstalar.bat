@@ -14,8 +14,8 @@ echo ==================================================
 echo.
 
 :: Cerrar cualquier instancia activa
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match '-File\s+\"?[^\"'']*ai_monitor\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
-timeout /t 1 /nobreak >nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*-File*ai_monitor.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+ping 127.0.0.1 -n 2 >nul
 
 schtasks /Delete /TN "%TASK_NAME%" /F >nul 2>&1
 if exist "%LNK%" del /F /Q "%LNK%" >nul 2>&1

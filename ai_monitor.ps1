@@ -42,6 +42,13 @@ function Save-IslandConfig {
 
 $script:UiScale = (Read-IslandConfig).Scale
 
+# Instancia unica por sesion de usuario (antes de limpiar startup.log)
+$createdNew = $false
+$mutex = New-Object System.Threading.Mutex($true, 'Local\CustomAIMonitorDynamicIsland', [ref]$createdNew)
+if (-not $createdNew) {
+    exit 0
+}
+
 function Write-Trace {
     param([string]$Msg)
     try {
@@ -50,13 +57,6 @@ function Write-Trace {
 }
 Remove-Item -Path $script:StartupLogPath -Force -ErrorAction SilentlyContinue
 Write-Trace '0:Start'
-
-# Instancia unica por sesion de usuario
-$createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, 'Local\CustomAIMonitorDynamicIsland', [ref]$createdNew)
-if (-not $createdNew) {
-    exit 0
-}
 
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
@@ -511,7 +511,33 @@ public static class CoreAudioVolume {
         return -1;
     }
 }
+
+public static class LibsAssemblyResolver {
+    private static string _libsDir = "";
+    private static bool _registered = false;
+
+    public static void Register(string libsDir) {
+        if (!string.IsNullOrEmpty(libsDir)) {
+            _libsDir = libsDir;
+        }
+        if (_registered) return;
+        _registered = true;
+        AppDomain.CurrentDomain.AssemblyResolve += (sender, args) => {
+            try {
+                if (string.IsNullOrEmpty(_libsDir)) return null;
+                string simpleName = new System.Reflection.AssemblyName(args.Name).Name;
+                string candidate = System.IO.Path.Combine(_libsDir, simpleName + ".dll");
+                if (System.IO.File.Exists(candidate)) {
+                    return System.Reflection.Assembly.LoadFrom(candidate);
+                }
+            } catch {}
+            return null;
+        };
+    }
+}
 "@
+
+[LibsAssemblyResolver]::Register((Join-Path $script:ScriptDir 'libs'))
 
 # Carga de tipos WinRT nativos
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
@@ -1527,6 +1553,7 @@ $script:HwPollScript = {
                     try {
                         if ($null -eq $script:LhmComputer) {
                             $dllDir = Split-Path -Parent $dllPath
+                            [LibsAssemblyResolver]::Register($dllDir)
                             Get-ChildItem -Path $dllDir -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
                                 try { Unblock-File -Path $_.FullName -ErrorAction SilentlyContinue } catch {}
                             }
