@@ -1509,14 +1509,15 @@ $script:HwPollScript = {
                 if ($dllPath) {
                     try {
                         if ($null -eq $script:LhmComputer) {
-                            Add-Type -Path $dllPath -ErrorAction Stop
+                            [void][System.Reflection.Assembly]::LoadFrom($dllPath)
                             $comp = New-Object LibreHardwareMonitor.Hardware.Computer
                             $comp.IsCpuEnabled = $true
                             $comp.Open()
                             $script:LhmComputer = $comp
                         }
                         if ($null -ne $script:LhmComputer) {
-                            $fallbackVal = $null
+                            $coreSum = 0.0
+                            $coreCnt = 0
                             foreach ($hw in $script:LhmComputer.Hardware) {
                                 if ($hw.HardwareType.ToString() -ne 'Cpu') { continue }
                                 $hw.Update()
@@ -1524,13 +1525,16 @@ $script:HwPollScript = {
                                     if ($s.SensorType.ToString() -ne 'Temperature' -or $null -eq $s.Value) { continue }
                                     $v = [double]$s.Value
                                     if ($v -le 10 -or $v -ge 125) { continue }
-                                    if ([string]$s.Name -match '(?i)tctl|tdie|package|core') {
+                                    if ([string]$s.Name -match '(?i)core\s*\(tctl|tctl|tdie|cpu package|package') {
                                         return [int][Math]::Round($v)
                                     }
-                                    if ($null -eq $fallbackVal) { $fallbackVal = [int][Math]::Round($v) }
+                                    $coreSum += $v
+                                    $coreCnt++
                                 }
                             }
-                            if ($null -ne $fallbackVal) { return $fallbackVal }
+                            if ($coreCnt -gt 0) {
+                                return [int][Math]::Round($coreSum / $coreCnt)
+                            }
                         }
                     } catch {}
                 }
@@ -2122,7 +2126,7 @@ $expandedHeight  = 238.0
 
                         <!-- Tarjeta Sistema: CPU, RAM (GB), GPU (temperaturas y Red en encabezado) -->
                         <Border x:Name="DetailSystemCard" Margin="0,0,0,0" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" CornerRadius="10" Padding="9,6">
-                            <StackPanel>
+                            <StackPanel Grid.IsSharedSizeScope="True">
                                 <Grid Margin="0,0,0,5">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
@@ -2137,13 +2141,13 @@ $expandedHeight  = 238.0
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="30"/>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="SysValCol"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="CPU" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                                     <Border x:Name="DetailCpuTrack" Grid.Column="1" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" Margin="4,0,8,0" ClipToBounds="True">
                                         <Border x:Name="DetailCpuBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource HwBarBrush}"/>
                                     </Border>
-                                    <TextBlock x:Name="DetailCpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="DetailCpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
                                 </Grid>
 
                                 <!-- Fila RAM -->
@@ -2151,13 +2155,13 @@ $expandedHeight  = 238.0
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="30"/>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="SysValCol"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="RAM" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                                     <Border x:Name="DetailRamTrack" Grid.Column="1" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" Margin="4,0,8,0" ClipToBounds="True">
                                         <Border x:Name="DetailRamBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource HwBarBrush}"/>
                                     </Border>
-                                    <TextBlock x:Name="DetailRamVal" Grid.Column="2" Text="-- / -- GB" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="DetailRamVal" Grid.Column="2" Text="-- / -- GB" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
                                 </Grid>
 
                                 <!-- Fila GPU -->
@@ -2165,13 +2169,13 @@ $expandedHeight  = 238.0
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="30"/>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="SysValCol"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="GPU" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                                     <Border x:Name="DetailGpuTrack" Grid.Column="1" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" Margin="4,0,8,0" ClipToBounds="True">
                                         <Border x:Name="DetailGpuBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource HwBarBrush}"/>
                                     </Border>
-                                    <TextBlock x:Name="DetailGpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="DetailGpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
                                 </Grid>
                             </StackPanel>
                         </Border>
