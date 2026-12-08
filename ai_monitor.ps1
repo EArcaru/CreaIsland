@@ -533,7 +533,9 @@ public static class EtwFpsMonitor {
     private const uint EVENT_TRACE_REAL_TIME_MODE = 0x00000100;
     private const uint EVENT_TRACE_CONTROL_STOP = 1;
     private const uint EVENT_CONTROL_CODE_ENABLE_PROVIDER = 1;
-    private const byte TRACE_LEVEL_INFORMATION = 4;
+    private const byte TRACE_LEVEL_VERBOSE = 5;
+    private const ulong KEYWORD_ALL = 0xFFFFFFFFFFFFFFFFUL;
+    private const ulong KEYWORD_DWMCORE = 0x000200FFUL;
     private const uint PROCESS_TRACE_MODE_REAL_TIME = 0x00000100;
     private const uint PROCESS_TRACE_MODE_EVENT_RECORD = 0x10000000;
     private static readonly ulong INVALID_PROCESSTRACE_HANDLE = unchecked((ulong)-1);
@@ -768,11 +770,11 @@ public static class EtwFpsMonitor {
             if (rc != 0) return;
 
             Guid dxgi = DxgiProviderGuid;
-            EnableTraceEx2(_sessionHandle, ref dxgi, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION, 0, 0, 0, IntPtr.Zero);
+            EnableTraceEx2(_sessionHandle, ref dxgi, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE, KEYWORD_ALL, 0, 0, IntPtr.Zero);
             Guid d3d9 = D3d9ProviderGuid;
-            EnableTraceEx2(_sessionHandle, ref d3d9, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION, 0, 0, 0, IntPtr.Zero);
+            EnableTraceEx2(_sessionHandle, ref d3d9, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE, KEYWORD_ALL, 0, 0, IntPtr.Zero);
             Guid dwmCore = DwmCoreProviderGuid;
-            EnableTraceEx2(_sessionHandle, ref dwmCore, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION, 0, 0, 0, IntPtr.Zero);
+            EnableTraceEx2(_sessionHandle, ref dwmCore, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE, KEYWORD_DWMCORE, 0, 0, IntPtr.Zero);
 
             _pinnedCallback = new EventRecordCallbackDelegate(OnEventRecord);
             EVENT_TRACE_LOGFILEW logfile = new EVENT_TRACE_LOGFILEW();
@@ -2310,27 +2312,34 @@ $script:HwPollScript = {
         }
     } catch {}
 
-    # Deteccion inteligente de juegos activos (Game Bar + rutas de bibliotecas + render DXGI/D3D9 > 15 FPS, 100% pasiva)
+    # Deteccion inteligente de juegos activos (Game Bar + rutas de bibliotecas + nombres protegidos por anticheat + render DXGI/D3D9 > 15 FPS, 100% pasiva)
     function Get-ActiveGameProcess {
         param($PidFpsDict)
         $nowUtc = [DateTime]::UtcNow
 
-        # a) Cachear rutas de juegos registrados por Windows Game Bar cada 60s
+        # a) Cachear rutas y nombres de juegos registrados por Windows Game Bar cada 60s
         if ($null -eq $script:GameBarPaths -or ($nowUtc - $script:GameBarLastSync).TotalSeconds -ge 60.0) {
             $script:GameBarLastSync = $nowUtc
-            $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            $pathSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            $nameSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
             try {
                 $regRoot = 'HKCU:\System\GameConfigStore\Children'
                 if (Test-Path $regRoot) {
                     Get-ChildItem -Path $regRoot -ErrorAction SilentlyContinue | ForEach-Object {
                         try {
                             $p = (Get-ItemProperty -Path $_.PSPath -Name 'MatchedExeFullPath' -ErrorAction SilentlyContinue).MatchedExeFullPath
-                            if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$set.Add($p.Trim()) }
+                            if (-not [string]::IsNullOrWhiteSpace($p)) {
+                                $pt = $p.Trim()
+                                [void]$pathSet.Add($pt)
+                                $bn = [System.IO.Path]::GetFileNameWithoutExtension($pt).ToLowerInvariant()
+                                if (-not [string]::IsNullOrWhiteSpace($bn)) { [void]$nameSet.Add($bn) }
+                            }
                         } catch {}
                     }
                 }
             } catch {}
-            $script:GameBarPaths = $set
+            $script:GameBarPaths = $pathSet
+            $script:GameBarNames = $nameSet
         }
 
         # b) Cachear tabla de procesos activos via WMI (sin abrir handles invasivos sobre anticheat) cada 4s
@@ -2351,8 +2360,13 @@ $script:HwPollScript = {
         $excluded = @(
             'brave', 'chrome', 'msedge', 'firefox', 'discord', 'obs64',
             'explorer', 'dwm', 'powershell', 'pwsh',
-            'riotclientservices', 'riotclientux', 'riotclientuxrender',
+            'riotclientservices', 'riotclientux', 'riotclientuxrender', 'riot client',
+            'leagueclient', 'leagueclientux', 'leagueclientuxrender', 'leaguecrashhandler64',
             'steamwebhelper', 'epicgameslauncher', 'battle.net'
+        )
+        $knownGames = @(
+            'league of legends', 'valorant-win64-shipping', 'wow', 'wowclassic', 'wowt',
+            'cs2', 'dota2', 'fortniteclient-win64-shipping', 'r5apex', 'overwatch', 'genshinimpact'
         )
         $libPattern = '(?i)\\(Riot Games|Steam\\steamapps|Epic Games|Battle\.net|World of Warcraft|MuOnline)\\'
 
@@ -2381,11 +2395,11 @@ $script:HwPollScript = {
                 if ($pName -and ($excluded -contains $pName)) { continue }
 
                 $isGame = $false
-                if ($pPath) {
-                    if ($script:GameBarPaths.Contains($pPath)) { $isGame = $true }
-                    elseif ($pPath -match $libPattern) { $isGame = $true }
-                }
-                if (-not $isGame -and $pFps -gt 15) {
+                if ($pPath -and ($script:GameBarPaths.Contains($pPath) -or ($pPath -match $libPattern))) {
+                    $isGame = $true
+                } elseif ($pName -and ($script:GameBarNames.Contains($pName) -or ($knownGames -contains $pName))) {
+                    $isGame = $true
+                } elseif ($pFps -gt 15) {
                     $isGame = $true
                 }
 
@@ -2408,14 +2422,16 @@ $script:HwPollScript = {
             return [PSCustomObject]@{ Pid = $bestPid; Fps = $bestFps }
         }
 
-        # Fallback DX11 Flip-Model en ventana: si hay un juego activo sin minimizar cuyo PID directo dio 0 FPS, usar FPS de dwm.exe
+        # Fallback DX11 Flip-Model en ventana: si hay un juego activo sin minimizar (incluso si ExecutablePath esta protegido por Vanguard) cuyo PID directo dio 0 FPS, usar FPS de dwm.exe
         if ($dwmFps -gt 0 -and $null -ne $script:ProcPathMap) {
             foreach ($entry in $script:ProcPathMap.GetEnumerator()) {
                 $gPid  = [uint32]$entry.Key
                 $gName = $entry.Value.Name
                 $gPath = $entry.Value.Path
-                if (-not $gPath -or ($gName -and ($excluded -contains $gName))) { continue }
-                if ($script:GameBarPaths.Contains($gPath) -or ($gPath -match $libPattern)) {
+                if ($gName -and ($excluded -contains $gName)) { continue }
+                $isKnownGame = ($gPath -and ($script:GameBarPaths.Contains($gPath) -or ($gPath -match $libPattern))) -or
+                               ($gName -and ($script:GameBarNames.Contains($gName) -or ($knownGames -contains $gName)))
+                if ($isKnownGame) {
                     if ([IslandWin32]::HasNonMinimizedWindow($gPid)) {
                         return [PSCustomObject]@{ Pid = $gPid; Fps = $dwmFps }
                     }
