@@ -138,6 +138,9 @@ public static class IslandWin32 {
     public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
     [DllImport("dwmapi.dll")]
+    public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+    [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
     public const int SW_SHOWNA = 8;
@@ -146,6 +149,7 @@ public static class IslandWin32 {
     private const int WS_EX_TOOLWINDOW = 0x00000080;
     private const int WS_EX_APPWINDOW = 0x00040000;
     private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     private const int DWMWA_CLOAKED = 14;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWCP_DONOTROUND = 1;
@@ -235,69 +239,57 @@ public static class IslandWin32 {
         int monLeft, int monTop, int monRight, int monBottom,
         int islandLeft, int islandTop, int islandRight, int islandBottom)
     {
-        bool shouldHide = false;
-        IntPtr shellWnd = GetShellWindow();
-        IntPtr desktopWnd = GetDesktopWindow();
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero || fg == ownHwnd) return false;
+        if (fg == GetShellWindow() || fg == GetDesktopWindow()) return false;
+        if (!IsWindowVisible(fg) || IsIconic(fg)) return false;
+
+        int cloaked = 0;
+        if (DwmGetWindowAttribute(fg, DWMWA_CLOAKED, out cloaked, Marshal.SizeOf(typeof(int))) == 0 && cloaked != 0) {
+            return false;
+        }
+
         StringBuilder sb = new StringBuilder(128);
+        GetClassName(fg, sb, sb.Capacity);
+        string cls = sb.ToString();
+        if (IgnoredClasses.Contains(cls)) return false;
 
-        EnumWindows((hWnd, lParam) => {
-            if (hWnd == ownHwnd || hWnd == shellWnd || hWnd == desktopWnd) return true;
-            if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+        int exStyle = GetWindowLong(fg, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_TOOLWINDOW) != 0) return false;
+        if ((exStyle & WS_EX_TRANSPARENT) != 0 && (exStyle & WS_EX_NOACTIVATE) != 0) return false;
 
-            int cloaked = 0;
-            if (DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, out cloaked, Marshal.SizeOf(typeof(int))) == 0 && cloaked != 0) {
+        RECT r;
+        if (DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, out r, Marshal.SizeOf(typeof(RECT))) != 0) {
+            if (!GetWindowRect(fg, out r)) return false;
+        }
+
+        int w = r.Right - r.Left;
+        int h = r.Bottom - r.Top;
+        if (w < 40 || h < 20) return false;
+
+        // Verificar que la ventana activa este en el mismo monitor que la isla
+        if (r.Right <= monLeft || r.Left >= monRight || r.Bottom <= monTop || r.Top >= monBottom) {
+            return false;
+        }
+
+        // a) Ventana maximizada en este monitor
+        if (IsZoomed(fg)) {
+            int cx = (r.Left + r.Right) / 2;
+            int cy = (r.Top + r.Bottom) / 2;
+            if (cx >= monLeft && cx <= monRight && cy >= monTop && cy <= monBottom) {
                 return true;
             }
+        }
 
-            RECT r;
-            if (!GetWindowRect(hWnd, out r)) return true;
-
-            int w = r.Right - r.Left;
-            int h = r.Bottom - r.Top;
-            if (w < 40 || h < 20) return true;
-
-            // Verificar que la ventana tenga presencia en el monitor principal
-            if (r.Right <= monLeft || r.Left >= monRight || r.Bottom <= monTop || r.Top >= monBottom) {
-                return true;
-            }
-
-            sb.Clear();
-            GetClassName(hWnd, sb, sb.Capacity);
-            string cls = sb.ToString();
-            if (IgnoredClasses.Contains(cls)) return true;
-
-            int exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
-            bool isFullscreen = (r.Left <= monLeft + 4 && r.Top <= monTop + 4 && r.Right >= monRight - 4 && r.Bottom >= monBottom - 4);
-
-            if ((exStyle & WS_EX_TOOLWINDOW) != 0 && !isFullscreen) return true;
-            if ((exStyle & WS_EX_TRANSPARENT) != 0 && (exStyle & WS_EX_NOACTIVATE) != 0 && !isFullscreen) return true;
-
-            // 1) Ventana en pantalla completa (juegos como LoL, videos F11, etc.)
-            if (isFullscreen) {
-                shouldHide = true;
-                return false;
-            }
-
-            // 2) Ventana maximizada cuyo centro este en el monitor principal
-            if (IsZoomed(hWnd)) {
-                int cx = (r.Left + r.Right) / 2;
-                int cy = (r.Top + r.Bottom) / 2;
-                if (cx >= monLeft && cx <= monRight && cy >= monTop && cy <= monBottom) {
-                    shouldHide = true;
-                    return false;
-                }
-            }
-
-            // 3) Cualquier ventana normal visible que intersecte la zona superior de la isla
-            if (r.Left < islandRight && r.Right > islandLeft && r.Top < islandBottom && r.Bottom > islandTop) {
-                shouldHide = true;
-                return false;
-            }
-
+        // b) Ventana en modo ventana que invade fisicamente la franja superior de la isla (Top = 0..45px centrada)
+        int zoneTop = monTop;
+        int zoneBottom = Math.Max(islandBottom, monTop + 45);
+        if (r.Left < islandRight && r.Right > islandLeft && r.Top < zoneBottom && r.Bottom > zoneTop) {
             return true;
-        }, IntPtr.Zero);
+        }
 
-        return shouldHide;
+        // El area superior esta libre: mantener la isla visible
+        return false;
     }
 
     public static string DetectBrowserMediaSource(string browserName) {
@@ -3588,6 +3580,7 @@ $autoHideTimer.Add_Tick({
             if ($script:IsAutoHidden) {
                 if ($inTopStrip) {
                     $script:HoverRevealed = $true
+                    $window.Topmost = $true
                     Set-IslandAutoHidden -Hide $false
                 }
             } elseif ($script:HoverRevealed) {
