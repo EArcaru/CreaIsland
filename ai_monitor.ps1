@@ -1521,15 +1521,25 @@ $script:HwPollScript = {
                             foreach ($hw in $script:LhmComputer.Hardware) {
                                 if ($hw.HardwareType.ToString() -ne 'Cpu') { continue }
                                 $hw.Update()
-                                foreach ($s in $hw.Sensors) {
+                                $allSensors = @()
+                                if ($hw.Sensors) { $allSensors += $hw.Sensors }
+                                if ($hw.SubHardware) {
+                                    foreach ($sub in $hw.SubHardware) {
+                                        try { $sub.Update() } catch {}
+                                        if ($sub.Sensors) { $allSensors += $sub.Sensors }
+                                    }
+                                }
+                                foreach ($s in $allSensors) {
                                     if ($s.SensorType.ToString() -ne 'Temperature' -or $null -eq $s.Value) { continue }
                                     $v = [double]$s.Value
-                                    if ($v -le 10 -or $v -ge 125) { continue }
+                                    if ($v -le 0 -or $v -ge 125) { continue }
                                     if ([string]$s.Name -match '(?i)core\s*\(tctl|tctl|tdie|cpu package|package') {
                                         return [int][Math]::Round($v)
                                     }
-                                    $coreSum += $v
-                                    $coreCnt++
+                                    if ($v -gt 10) {
+                                        $coreSum += $v
+                                        $coreCnt++
+                                    }
                                 }
                             }
                             if ($coreCnt -gt 0) {
@@ -1919,14 +1929,28 @@ $expandedHeight  = 238.0
             <StackPanel Orientation="Vertical">
                 <!-- FILA COMPACTA ULTRA-FINA (34px) + OVERLAY TEMPORAL DE VOLUMEN -->
                 <Grid Height="32">
-                <StackPanel Orientation="Horizontal" Height="32" Margin="6,0,8,0" VerticalAlignment="Center">
-                    <!-- Bloque multimedia compacto (oculto por defecto hasta detectar sesion activa) -->
-                    <StackPanel x:Name="CompactMediaSection" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed" Opacity="0">
-                        <StackPanel.LayoutTransform>
+                <Grid Height="32" Margin="6,0,8,0" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Bloque multimedia compacto (oculto por defecto hasta detectar sesion activa; solo titulo/artista es flexible) -->
+                    <Grid x:Name="CompactMediaSection" Grid.Column="0" VerticalAlignment="Center" Visibility="Collapsed" Opacity="0">
+                        <Grid.LayoutTransform>
                             <ScaleTransform x:Name="CompactMediaScale" ScaleX="0" ScaleY="1"/>
-                        </StackPanel.LayoutTransform>
+                        </Grid.LayoutTransform>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
                         <!-- Mini caratula 24x24 redondeada + badge vectorial de plataforma 12x12 -->
-                        <Grid Width="26" Height="26" VerticalAlignment="Center" ClipToBounds="False">
+                        <Grid Grid.Column="0" Width="26" Height="26" VerticalAlignment="Center" ClipToBounds="False">
                             <Border Width="24" Height="24" CornerRadius="7" Background="#CC121215" BorderBrush="#1FFFFFFF" BorderThickness="0.6" HorizontalAlignment="Left" VerticalAlignment="Center" SnapsToDevicePixels="True">
                                 <Grid Width="24" Height="24">
                                     <TextBlock x:Name="ArtFallback" Text="&#x266B;" Foreground="#9CA3AF" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -1946,14 +1970,14 @@ $expandedHeight  = 238.0
                             </Border>
                         </Grid>
 
-                        <!-- Titulo / Artista compacto -->
-                        <StackPanel VerticalAlignment="Center" Margin="6,0,5,0" MaxWidth="118">
+                        <!-- Titulo / Artista compacto (unica columna flexible) -->
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,5,0" MaxWidth="130">
                             <TextBlock x:Name="CompactTitle" Text="Sin reproduccion" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="11.5" LineHeight="13" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                             <TextBlock x:Name="CompactArtist" Text="Spotify / YouTube Music" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="10" LineHeight="11.5" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
 
                         <!-- Controles rapidos compactos + boton de bucle multi-estado -->
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="BtnPrev" Style="{StaticResource MediaBtn}" Content="&#x23EE;"/>
                             <Button x:Name="BtnPlay" Style="{StaticResource MediaBtn}" Content="&#x25B6;" FontSize="11" Margin="1,0,1,0"/>
                             <Button x:Name="BtnNext" Style="{StaticResource MediaBtn}" Content="&#x23ED;"/>
@@ -1961,11 +1985,11 @@ $expandedHeight  = 238.0
                         </StackPanel>
 
                         <!-- Separador sutil -->
-                        <Border Width="1" Height="16" Background="#1FFFFFFF" VerticalAlignment="Center" Margin="5,0,6,0"/>
-                    </StackPanel>
+                        <Border Grid.Column="3" Width="1" Height="16" Background="#1FFFFFFF" VerticalAlignment="Center" Margin="5,0,6,0"/>
+                    </Grid>
 
                     <!-- Telemetria ultra-compacta CPU / RAM / GPU -->
-                    <Border x:Name="CompactHwPill" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="7,3" VerticalAlignment="Center" Margin="0">
+                    <Border x:Name="CompactHwPill" Grid.Column="1" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="7,3" VerticalAlignment="Center" Margin="0">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="CPU " Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center"/>
                             <TextBlock x:Name="CompactCpuPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
@@ -1977,7 +2001,7 @@ $expandedHeight  = 238.0
                     </Border>
 
                     <!-- Pildora compacta unificada de IA dual (✦ 94% | ✳ 80%, sin recortes) -->
-                    <Border x:Name="CompactAiPill" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="10,3,12,3" VerticalAlignment="Center">
+                    <Border x:Name="CompactAiPill" Grid.Column="2" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="10,3,12,3" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <StackPanel x:Name="CompactGemGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
                                 <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
@@ -2000,7 +2024,7 @@ $expandedHeight  = 238.0
                     </Border>
 
                     <!-- Mini pildora discreta de bateria Bluetooth (oculta si no hay dispositivos conectados) -->
-                    <Border x:Name="CompactBtPill" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="6,3,7,3" VerticalAlignment="Center">
+                    <Border x:Name="CompactBtPill" Grid.Column="3" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="6,3,7,3" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
                                 <Canvas Width="24" Height="24">
@@ -2010,7 +2034,7 @@ $expandedHeight  = 238.0
                             <TextBlock x:Name="CompactBtPct" Text="--%" Foreground="#D4D4D8" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Border>
-                </StackPanel>
+                </Grid>
 
                 <!-- Indicador contextual temporal de volumen (~1.5s al girar la rueda del mouse) -->
                 <Border x:Name="CompactVolOverlay" Visibility="Collapsed" Background="#F208080A" CornerRadius="16" Padding="12,0" VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
@@ -2147,7 +2171,7 @@ $expandedHeight  = 238.0
                                     <Border x:Name="DetailCpuTrack" Grid.Column="1" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" Margin="4,0,8,0" ClipToBounds="True">
                                         <Border x:Name="DetailCpuBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource HwBarBrush}"/>
                                     </Border>
-                                    <TextBlock x:Name="DetailCpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
+                                    <TextBlock x:Name="DetailCpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" MinWidth="65" TextAlignment="Right" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
                                 </Grid>
 
                                 <!-- Fila RAM -->
@@ -2161,7 +2185,7 @@ $expandedHeight  = 238.0
                                     <Border x:Name="DetailRamTrack" Grid.Column="1" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" Margin="4,0,8,0" ClipToBounds="True">
                                         <Border x:Name="DetailRamBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource HwBarBrush}"/>
                                     </Border>
-                                    <TextBlock x:Name="DetailRamVal" Grid.Column="2" Text="-- / -- GB" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
+                                    <TextBlock x:Name="DetailRamVal" Grid.Column="2" Text="-- / -- GB" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" MinWidth="65" TextAlignment="Right" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
                                 </Grid>
 
                                 <!-- Fila GPU -->
@@ -2175,7 +2199,7 @@ $expandedHeight  = 238.0
                                     <Border x:Name="DetailGpuTrack" Grid.Column="1" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" Margin="4,0,8,0" ClipToBounds="True">
                                         <Border x:Name="DetailGpuBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource HwBarBrush}"/>
                                     </Border>
-                                    <TextBlock x:Name="DetailGpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
+                                    <TextBlock x:Name="DetailGpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" MinWidth="65" TextAlignment="Right" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,2,0"/>
                                 </Grid>
                             </StackPanel>
                         </Border>
