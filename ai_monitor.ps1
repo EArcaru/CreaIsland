@@ -487,6 +487,316 @@ public static class AmdAdlReader {
     }
 }
 
+public static class EtwFpsMonitor {
+    private const string SessionName = "CreaIslandFpsEtw";
+    private const uint WNODE_FLAG_TRACED_GUID = 0x00020000;
+    private const uint EVENT_TRACE_REAL_TIME_MODE = 0x00000100;
+    private const uint EVENT_TRACE_CONTROL_STOP = 1;
+    private const uint EVENT_CONTROL_CODE_ENABLE_PROVIDER = 1;
+    private const byte TRACE_LEVEL_INFORMATION = 4;
+    private const uint PROCESS_TRACE_MODE_REAL_TIME = 0x00000100;
+    private const uint PROCESS_TRACE_MODE_EVENT_RECORD = 0x10000000;
+    private static readonly ulong INVALID_PROCESSTRACE_HANDLE = unchecked((ulong)-1);
+
+    private static readonly Guid DxgiProviderGuid = new Guid("CA11C036-0102-4A2D-A6AD-F03CFED5D3C9");
+    private static readonly Guid D3d9ProviderGuid = new Guid("783ACA0A-790E-4D7F-8451-AA850511C6B9");
+    private static readonly int DxgiData1 = unchecked((int)0xCA11C036);
+    private const int D3d9Data1 = 0x783ACA0A;
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate void EventRecordCallbackDelegate(IntPtr eventRecord);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WNODE_HEADER {
+        public uint BufferSize;
+        public uint ProviderId;
+        public ulong HistoricalContext;
+        public long TimeStamp;
+        public Guid Guid;
+        public uint ClientContext;
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EVENT_TRACE_PROPERTIES {
+        public WNODE_HEADER Wnode;
+        public uint BufferSize;
+        public uint MinimumBuffers;
+        public uint MaximumBuffers;
+        public uint MaximumFileSize;
+        public uint LogFileMode;
+        public uint FlushTimer;
+        public uint EnableFlags;
+        public int AgeLimit;
+        public uint NumberOfBuffers;
+        public uint FreeBuffers;
+        public uint EventsLost;
+        public uint BuffersWritten;
+        public uint LogBuffersLost;
+        public uint RealTimeBuffersLost;
+        public IntPtr LoggerThreadId;
+        public uint LogFileNameOffset;
+        public uint LoggerNameOffset;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EVENT_TRACE_HEADER {
+        public ushort Size;
+        public ushort FieldTypeFlags;
+        public uint Version;
+        public uint ThreadId;
+        public uint ProcessId;
+        public long TimeStamp;
+        public Guid Guid;
+        public uint KernelTime;
+        public uint UserTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EVENT_TRACE {
+        public EVENT_TRACE_HEADER Header;
+        public uint InstanceId;
+        public uint ParentInstanceId;
+        public Guid ParentGuid;
+        public IntPtr MofData;
+        public uint MofLength;
+        public uint ClientContext;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SYSTEMTIME {
+        public ushort wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct TIME_ZONE_INFORMATION {
+        public int Bias;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+        public short[] StandardName;
+        public SYSTEMTIME StandardDate;
+        public int StandardBias;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+        public short[] DaylightName;
+        public SYSTEMTIME DaylightDate;
+        public int DaylightBias;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TRACE_LOGFILE_HEADER {
+        public uint BufferSize;
+        public uint Version;
+        public uint ProviderVersion;
+        public uint NumberOfProcessors;
+        public long EndTime;
+        public uint TimerResolution;
+        public uint MaximumFileSize;
+        public uint LogFileMode;
+        public uint BuffersWritten;
+        public Guid LogInstanceGuid;
+        public IntPtr LoggerName;
+        public IntPtr LogFileName;
+        public TIME_ZONE_INFORMATION TimeZone;
+        public long BootTime;
+        public long PerfFreq;
+        public long StartTime;
+        public uint ReservedFlags;
+        public uint BuffersLost;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct EVENT_TRACE_LOGFILEW {
+        [MarshalAs(UnmanagedType.LPWStr)]
+        public string LogFileName;
+        [MarshalAs(UnmanagedType.LPWStr)]
+        public string LoggerName;
+        public long CurrentTime;
+        public uint BuffersRead;
+        public uint ProcessTraceMode;
+        public EVENT_TRACE CurrentEvent;
+        public TRACE_LOGFILE_HEADER LogfileHeader;
+        public IntPtr BufferCallback;
+        public uint BufferSize;
+        public uint Filled;
+        public uint EventsLost;
+        public EventRecordCallbackDelegate EventRecordCallback;
+        public uint IsKernelTrace;
+        public IntPtr Context;
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint StartTraceW(out ulong sessionHandle, string sessionName, IntPtr properties);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ControlTraceW(ulong sessionHandle, string sessionName, IntPtr properties, uint controlCode);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint EnableTraceEx2(ulong sessionHandle, ref Guid providerId, uint controlCode, byte level, ulong matchAnyKeyword, ulong matchAllKeyword, uint timeout, IntPtr enableParameters);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern ulong OpenTraceW(ref EVENT_TRACE_LOGFILEW logfile);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint ProcessTrace(ulong[] handleArray, uint handleCount, IntPtr startTime, IntPtr endTime);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint CloseTrace(ulong traceHandle);
+
+    private static readonly object _lock = new object();
+    private static readonly Dictionary<uint, int> _pidFrames = new Dictionary<uint, int>();
+    private static readonly HashSet<string> _desktopClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "ApplicationManager_ImmersiveShellWindow"
+    };
+    private static bool _started = false;
+    private static bool _running = false;
+    private static ulong _sessionHandle = 0;
+    private static ulong _traceHandle = unchecked((ulong)-1);
+    private static EventRecordCallbackDelegate _pinnedCallback = null;
+    private static System.Threading.Thread _traceThread = null;
+    private static readonly System.Diagnostics.Stopwatch _sw = System.Diagnostics.Stopwatch.StartNew();
+    private static long _lastReadMs = 0;
+    private static readonly uint _ownPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+
+    private static IntPtr AllocTraceProperties(out int totalSize) {
+        int propsSize = Marshal.SizeOf(typeof(EVENT_TRACE_PROPERTIES));
+        int nameBytes = (SessionName.Length + 2) * 2;
+        totalSize = propsSize + nameBytes + 512;
+        IntPtr ptr = Marshal.AllocHGlobal(totalSize);
+        for (int i = 0; i < totalSize; i++) Marshal.WriteByte(ptr, i, 0);
+
+        EVENT_TRACE_PROPERTIES props = new EVENT_TRACE_PROPERTIES();
+        props.Wnode.BufferSize = (uint)totalSize;
+        props.Wnode.ClientContext = 1;
+        props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        props.BufferSize = 64;
+        props.MinimumBuffers = 2;
+        props.MaximumBuffers = 16;
+        props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+        props.FlushTimer = 1;
+        props.LoggerNameOffset = (uint)propsSize;
+        Marshal.StructureToPtr(props, ptr, false);
+        return ptr;
+    }
+
+    private static void OnEventRecord(IntPtr recordPtr) {
+        if (recordPtr == IntPtr.Zero) return;
+        try {
+            int data1 = Marshal.ReadInt32(recordPtr, 24);
+            ushort eventId = (ushort)Marshal.ReadInt16(recordPtr, 40);
+            bool isPresent = (data1 == DxgiData1 && (eventId == 42 || eventId == 54 || eventId == 64)) ||
+                             (data1 == D3d9Data1 && eventId == 1);
+            if (!isPresent) return;
+
+            uint pid = (uint)Marshal.ReadInt32(recordPtr, 12);
+            if (pid == 0 || pid == _ownPid) return;
+
+            lock (_lock) {
+                int cur;
+                _pidFrames.TryGetValue(pid, out cur);
+                _pidFrames[pid] = cur + 1;
+            }
+        } catch {}
+    }
+
+    public static void EnsureStarted() {
+        if (_started) return;
+        lock (_lock) {
+            if (_started) return;
+            _started = true;
+        }
+        try {
+            int totalSize;
+            IntPtr stopProps = AllocTraceProperties(out totalSize);
+            try { ControlTraceW(0, SessionName, stopProps, EVENT_TRACE_CONTROL_STOP); } finally { Marshal.FreeHGlobal(stopProps); }
+
+            IntPtr startProps = AllocTraceProperties(out totalSize);
+            uint rc;
+            try { rc = StartTraceW(out _sessionHandle, SessionName, startProps); } finally { Marshal.FreeHGlobal(startProps); }
+            if (rc != 0) return;
+
+            Guid dxgi = DxgiProviderGuid;
+            EnableTraceEx2(_sessionHandle, ref dxgi, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION, 0, 0, 0, IntPtr.Zero);
+            Guid d3d9 = D3d9ProviderGuid;
+            EnableTraceEx2(_sessionHandle, ref d3d9, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION, 0, 0, 0, IntPtr.Zero);
+
+            _pinnedCallback = new EventRecordCallbackDelegate(OnEventRecord);
+            EVENT_TRACE_LOGFILEW logfile = new EVENT_TRACE_LOGFILEW();
+            logfile.LoggerName = SessionName;
+            logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+            logfile.EventRecordCallback = _pinnedCallback;
+
+            _traceHandle = OpenTraceW(ref logfile);
+            if (_traceHandle == INVALID_PROCESSTRACE_HANDLE) {
+                Stop();
+                return;
+            }
+
+            _running = true;
+            _lastReadMs = _sw.ElapsedMilliseconds;
+            _traceThread = new System.Threading.Thread(() => {
+                try {
+                    ulong[] handles = new ulong[] { _traceHandle };
+                    ProcessTrace(handles, 1, IntPtr.Zero, IntPtr.Zero);
+                } catch {}
+            });
+            _traceThread.IsBackground = true;
+            _traceThread.Name = "CreaIslandEtwFps";
+            _traceThread.Start();
+        } catch {
+            Stop();
+        }
+    }
+
+    public static int ReadForegroundFps() {
+        EnsureStarted();
+        if (!_running) return 0;
+
+        long nowMs = _sw.ElapsedMilliseconds;
+        double dtSec = (nowMs - _lastReadMs) / 1000.0;
+        if (dtSec < 0.25) return 0;
+        _lastReadMs = nowMs;
+
+        int frames = 0;
+        uint fgPid = 0;
+        try {
+            IntPtr fg = IslandWin32.GetForegroundWindow();
+            if (fg != IntPtr.Zero && fg != IslandWin32.GetShellWindow() && fg != IslandWin32.GetDesktopWindow()) {
+                StringBuilder sb = new StringBuilder(128);
+                IslandWin32.GetClassName(fg, sb, sb.Capacity);
+                if (!_desktopClasses.Contains(sb.ToString())) {
+                    IslandWin32.GetWindowThreadProcessId(fg, out fgPid);
+                }
+            }
+        } catch {}
+
+        lock (_lock) {
+            if (fgPid != 0 && fgPid != _ownPid) {
+                _pidFrames.TryGetValue(fgPid, out frames);
+            }
+            _pidFrames.Clear();
+        }
+
+        if (frames <= 0) return 0;
+        int fps = (int)Math.Round(frames / dtSec);
+        return (fps > 0 && fps <= 1000) ? fps : 0;
+    }
+
+    public static void Stop() {
+        _running = false;
+        try {
+            if (_traceHandle != INVALID_PROCESSTRACE_HANDLE) {
+                CloseTrace(_traceHandle);
+                _traceHandle = INVALID_PROCESSTRACE_HANDLE;
+            }
+        } catch {}
+        try {
+            int totalSize;
+            IntPtr stopProps = AllocTraceProperties(out totalSize);
+            try { ControlTraceW(_sessionHandle, SessionName, stopProps, EVENT_TRACE_CONTROL_STOP); } finally { Marshal.FreeHGlobal(stopProps); }
+            _sessionHandle = 0;
+        } catch {}
+    }
+}
+
 public static class CoreAudioVolume {
     [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
     private class MMDeviceEnumeratorComObject {}
@@ -1877,6 +2187,13 @@ $script:HwPollScript = {
         }
     } catch {}
 
+    # Contador de FPS pasivo y seguro via ETW nativo (DXGI / D3D9, sin inyeccion ni handles sobre juegos)
+    $fps = $null
+    try {
+        $f = [EtwFpsMonitor]::ReadForegroundFps()
+        if ($f -gt 0) { $fps = [int]$f }
+    } catch {}
+
     return [PSCustomObject]@{
         CpuPct     = $cpuPct
         RamPct     = $ramPct
@@ -1885,6 +2202,7 @@ $script:HwPollScript = {
         GpuPct     = $gpuPct
         CpuTempC   = $cpuTempC
         GpuTempC   = $gpuTempC
+        Fps        = $fps
         NetDownBps = $netDownBps
         NetUpBps   = $netUpBps
     }
@@ -1902,6 +2220,7 @@ $script:HwState = [PSCustomObject]@{
     GpuPct     = $null
     CpuTempC   = $null
     GpuTempC   = $null
+    Fps        = $null
     NetDownBps = $null
     NetUpBps   = $null
 }
@@ -2204,6 +2523,10 @@ $expandedHeight  = 238.0
                             <TextBlock x:Name="CompactRamPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                             <TextBlock Text="  GPU " Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center"/>
                             <TextBlock x:Name="CompactGpuPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
+                            <StackPanel x:Name="CompactFpsGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                                <TextBlock Text="  " FontSize="9" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CompactFpsVal" Text="0 FPS" Foreground="#34D399" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 
@@ -2464,6 +2787,8 @@ $btnLoop          = $window.FindName('BtnLoop')
 $compactCpuPct    = $window.FindName('CompactCpuPct')
 $compactRamPct    = $window.FindName('CompactRamPct')
 $compactGpuPct    = $window.FindName('CompactGpuPct')
+$compactFpsGroup  = $window.FindName('CompactFpsGroup')
+$compactFpsVal    = $window.FindName('CompactFpsVal')
 $compactAiPill    = $window.FindName('CompactAiPill')
 $compactGemGroup  = $window.FindName('CompactGemGroup')
 $compactGemPct    = $window.FindName('CompactGeminiPct')
@@ -3632,6 +3957,13 @@ $updateHwUI = {
     $compactRamPct.Text = $ramStr
     $compactGpuPct.Text = $gpuStr
 
+    if ($null -ne $hw.Fps -and $hw.Fps -gt 0) {
+        $compactFpsVal.Text         = "$($hw.Fps) FPS"
+        $compactFpsGroup.Visibility = [System.Windows.Visibility]::Visible
+    } else {
+        $compactFpsGroup.Visibility = [System.Windows.Visibility]::Collapsed
+    }
+
     $downArrow = [char]0x2193
     $upArrow   = [char]0x2191
     $downTxt = if ($null -ne $hw.NetDownBps) {
@@ -3650,6 +3982,7 @@ $updateHwUI = {
     } else { '0 KB/s' }
 
     $headerParts = @()
+    if ($null -ne $hw.Fps -and $hw.Fps -gt 0) { $headerParts += "$($hw.Fps) FPS" }
     if ($null -ne $hw.CpuTempC) { $headerParts += "CPU $($hw.CpuTempC)${deg}C" }
     if ($null -ne $hw.GpuTempC) { $headerParts += "GPU $($hw.GpuTempC)${deg}C" }
     $headerParts += "$downArrow $downTxt $upArrow $upTxt"
@@ -3910,6 +4243,7 @@ $window.Add_Closed({
     if ($script:AiJobPs) { try { $script:AiJobPs.Dispose() } catch {} }
     if ($script:AiRunspace) { try { $script:AiRunspace.Close(); $script:AiRunspace.Dispose() } catch {} }
     try { [AmdAdlReader]::Shutdown() } catch {}
+    try { [EtwFpsMonitor]::Stop() } catch {}
     if ($mutex) { try { $mutex.ReleaseMutex(); $mutex.Dispose() } catch {} }
 })
 
