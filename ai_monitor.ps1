@@ -519,6 +519,7 @@ $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSession, Window
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus, Windows.Media.Control, ContentType = WindowsRuntime]
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionTimelineProperties, Windows.Media.Control, ContentType = WindowsRuntime]
+$null = [Windows.Media.MediaPlaybackAutoRepeatMode, Windows.Media, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.DataReaderLoadOperation, Windows.Storage.Streams, ContentType = WindowsRuntime]
@@ -1015,6 +1016,16 @@ function Invoke-MediaSeek {
         $session = Get-ActiveMediaSession
         if ($null -eq $session) { return }
         $null = Invoke-WinRTAwait -Operation ($session.TryChangePlaybackPositionAsync($PositionTicks)) -ResultType ([bool]) -TimeoutMs 1000
+    } catch {}
+}
+
+function Set-NativeRepeatMode {
+    param([ValidateSet('None', 'Track')][string]$Mode)
+    try {
+        $session = Get-ActiveMediaSession
+        if ($null -eq $session) { return }
+        $enumVal = [Windows.Media.MediaPlaybackAutoRepeatMode]::$Mode
+        $null = Invoke-WinRTAwait -Operation ($session.TryChangeAutoRepeatModeAsync($enumVal)) -ResultType ([bool]) -TimeoutMs 800
     } catch {}
 }
 
@@ -1858,11 +1869,12 @@ $expandedHeight  = 238.0
                             <TextBlock x:Name="CompactArtist" Text="Spotify / YouTube Music" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="10" LineHeight="11.5" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
 
-                        <!-- Controles rapidos compactos -->
+                        <!-- Controles rapidos compactos + boton de bucle multi-estado -->
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="BtnPrev" Style="{StaticResource MediaBtn}" Content="&#x23EE;"/>
                             <Button x:Name="BtnPlay" Style="{StaticResource MediaBtn}" Content="&#x25B6;" FontSize="11" Margin="1,0,1,0"/>
                             <Button x:Name="BtnNext" Style="{StaticResource MediaBtn}" Content="&#x23ED;"/>
+                            <Button x:Name="BtnLoop" Style="{StaticResource MediaBtn}" Width="Auto" MinWidth="22" Padding="4,0" Margin="1,0,0,0" Foreground="#71717A" Content="&#x1F501;" FontSize="10" ToolTip="Bucle: Apagado"/>
                         </StackPanel>
 
                         <!-- Separador sutil -->
@@ -2029,12 +2041,16 @@ $expandedHeight  = 238.0
                             </Border>
                         </Grid>
 
-                        <!-- Tarjeta Sistema: CPU, RAM (GB), GPU y Temperaturas -->
+                        <!-- Tarjeta Sistema: CPU, RAM (GB), GPU (temperaturas y Red en encabezado) -->
                         <Border x:Name="DetailSystemCard" Margin="0,0,0,0" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" CornerRadius="10" Padding="9,6">
                             <StackPanel>
                                 <Grid Margin="0,0,0,5">
-                                    <TextBlock Text="Sistema" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="10.5" HorizontalAlignment="Left"/>
-                                    <TextBlock x:Name="DetailSystemTemps" Text="" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right"/>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Sistema" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="10.5" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock x:Name="DetailSystemTemps" Grid.Column="1" Text="" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 </Grid>
 
                                 <!-- Fila CPU -->
@@ -2066,7 +2082,7 @@ $expandedHeight  = 238.0
                                 </Grid>
 
                                 <!-- Fila GPU -->
-                                <Grid Margin="0,0,0,4">
+                                <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="30"/>
                                         <ColumnDefinition Width="*"/>
@@ -2077,16 +2093,6 @@ $expandedHeight  = 238.0
                                         <Border x:Name="DetailGpuBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource HwBarBrush}"/>
                                     </Border>
                                     <TextBlock x:Name="DetailGpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                                </Grid>
-
-                                <!-- Fila Red en tiempo real -->
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="30"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="Red" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="DetailNetVal" Grid.Column="1" Text="&#x2193; 0 KB/s  &#x2191; 0 KB/s" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -2140,6 +2146,7 @@ $compactArtist    = $window.FindName('CompactArtist')
 $btnPrev          = $window.FindName('BtnPrev')
 $btnPlay          = $window.FindName('BtnPlay')
 $btnNext          = $window.FindName('BtnNext')
+$btnLoop          = $window.FindName('BtnLoop')
 $compactCpuPct    = $window.FindName('CompactCpuPct')
 $compactRamPct    = $window.FindName('CompactRamPct')
 $compactGpuPct    = $window.FindName('CompactGpuPct')
@@ -2182,7 +2189,6 @@ $detailRamVal     = $window.FindName('DetailRamVal')
 $detailGpuTrack   = $window.FindName('DetailGpuTrack')
 $detailGpuBar     = $window.FindName('DetailGpuBar')
 $detailGpuVal     = $window.FindName('DetailGpuVal')
-$detailNetVal     = $window.FindName('DetailNetVal')
 $compactBtPill    = $window.FindName('CompactBtPill')
 $compactBtIcon    = $window.FindName('CompactBtIcon')
 $compactBtPct     = $window.FindName('CompactBtPct')
@@ -2200,17 +2206,54 @@ $script:BtRedBd        = $script:BrushConverter.ConvertFromString('#4DEF4444')
 $script:BtTrackBg      = $script:BrushConverter.ConvertFromString('#27272A')
 $script:BtNameFg       = $script:BrushConverter.ConvertFromString('#D4D4D8')
 $script:BtFontMain     = New-Object System.Windows.Media.FontFamily('Segoe UI Variable Small, Segoe UI')
-$script:CurrentExpandedHeight = 154.0
+$script:CurrentExpandedHeight = 136.0
 $script:IsMediaVisible = $null
 $script:LastAgProcState = $null
 $script:LastCldProcState = $null
+$script:LoopMode = 0 # 0=Apagado, 1=1 vez, 2=2 veces, 3=Infinito
+$script:LastLoopSeekUtc = [DateTime]::MinValue
+$script:LoopOffFg    = $script:BrushConverter.ConvertFromString('#71717A')
+$script:LoopActiveFg = $script:BrushConverter.ConvertFromString('#4B89FF')
+$script:LoopActiveBg = $script:BrushConverter.ConvertFromString('#24008599')
+$script:SymLoopAll   = [char]::ConvertFromUtf32(0x1F501)
+$script:SymLoopOne   = [char]::ConvertFromUtf32(0x1F502)
+$script:SymInfinity  = [string][char]0x221E
+
+function Update-LoopButtonUI {
+    switch ($script:LoopMode) {
+        1 {
+            $btnLoop.Content    = "$($script:SymLoopOne) 1"
+            $btnLoop.Foreground = $script:LoopActiveFg
+            $btnLoop.Background = $script:LoopActiveBg
+            $btnLoop.ToolTip    = 'Bucle: Repetir 1 vez'
+        }
+        2 {
+            $btnLoop.Content    = "$($script:SymLoopOne) 2"
+            $btnLoop.Foreground = $script:LoopActiveFg
+            $btnLoop.Background = $script:LoopActiveBg
+            $btnLoop.ToolTip    = 'Bucle: Repetir 2 veces'
+        }
+        3 {
+            $btnLoop.Content    = "$($script:SymLoopAll) $($script:SymInfinity)"
+            $btnLoop.Foreground = $script:LoopActiveFg
+            $btnLoop.Background = $script:LoopActiveBg
+            $btnLoop.ToolTip    = 'Bucle: Infinito'
+        }
+        default {
+            $btnLoop.Content    = $script:SymLoopAll
+            $btnLoop.Foreground = $script:LoopOffFg
+            $btnLoop.Background = $script:BrushTransparent
+            $btnLoop.ToolTip    = 'Bucle: Apagado'
+        }
+    }
+}
 
 function Update-ExpandedHeight {
     $mediaVisible = ($detailMediaSec.Visibility -eq [System.Windows.Visibility]::Visible)
     $seekVisible  = ($mediaVisible -and $detailSeekRow.Visibility -eq [System.Windows.Visibility]::Visible)
     $aiVisible    = ($detailAiGrid.Visibility -eq [System.Windows.Visibility]::Visible)
     $btCount      = @($script:BtDevices).Count
-    $h = 154.0
+    $h = 136.0
     if ($mediaVisible) { $h += 40.0 }
     if ($seekVisible)  { $h += 18.0 }
     if ($aiVisible)    { $h += 66.0 }
@@ -2924,6 +2967,26 @@ $updateMediaUI = {
     Set-MediaSectionVisible -Visible ([bool]$snap.HasSession) -Immediate ($null -eq $script:IsMediaVisible)
     Update-MediaSeekUI -Snap $snap
 
+    # Logica de repeticion automatica por posicion (1 vez, 2 veces y respaldo universal de infinito)
+    if ($script:LoopMode -gt 0 -and $snap.HasSession -and $snap.IsPlaying -and $snap.HasTimeline -and $snap.TrackKey -eq $script:LastTrackKey) {
+        $durTicks = $snap.EndTicks - $snap.StartTicks
+        if ($durTicks -gt ([TimeSpan]::FromSeconds(4).Ticks)) {
+            $remSec = [TimeSpan]::FromTicks($snap.EndTicks - $snap.PosTicks).TotalSeconds
+            $sinceLast = ([DateTime]::UtcNow - $script:LastLoopSeekUtc).TotalSeconds
+            if ($remSec -le 1.5 -and $sinceLast -ge 3.5) {
+                $script:LastLoopSeekUtc = [DateTime]::UtcNow
+                Invoke-MediaSeek -PositionTicks $snap.StartTicks
+                if ($script:LoopMode -eq 2) {
+                    $script:LoopMode = 1
+                    Update-LoopButtonUI
+                } elseif ($script:LoopMode -eq 1) {
+                    $script:LoopMode = 0
+                    Update-LoopButtonUI
+                }
+            }
+        }
+    }
+
     # Si aun no tenemos caratula para la pista actual y WinRT acaba de entregarla o el cache la tiene, aplicarla
     if ($snap.TrackKey -eq $script:LastTrackKey -and -not $script:HasArtForCurrentTrack) {
         if ($null -ne $snap.ThumbImage) {
@@ -2940,7 +3003,13 @@ $updateMediaUI = {
     $script:LastMediaKey = $mediaKey
 
     if ($snap.TrackKey -ne $script:LastTrackKey) {
+        $hadPreviousTrack = -not [string]::IsNullOrWhiteSpace($script:LastTrackKey)
         $script:LastTrackKey = $snap.TrackKey
+        if ($hadPreviousTrack -and $script:LoopMode -ne 0) {
+            $script:LoopMode = 0
+            Set-NativeRepeatMode -Mode 'None'
+            Update-LoopButtonUI
+        }
         $script:HasArtForCurrentTrack = $false
         if ($null -ne $snap.ThumbImage) {
             $artImage.Source = $snap.ThumbImage
@@ -3195,10 +3264,28 @@ $updateHwUI = {
     $compactRamPct.Text = $ramStr
     $compactGpuPct.Text = $gpuStr
 
-    $tempParts = @()
-    if ($null -ne $hw.CpuTempC) { $tempParts += "CPU $($hw.CpuTempC)${deg}C" }
-    if ($null -ne $hw.GpuTempC) { $tempParts += "GPU $($hw.GpuTempC)${deg}C" }
-    $detailSysTemps.Text = ($tempParts -join "  $dot  ")
+    $downArrow = [char]0x2193
+    $upArrow   = [char]0x2191
+    $downTxt = if ($null -ne $hw.NetDownBps) {
+        if ($hw.NetDownBps -ge 1048576.0) {
+            '{0:0.0} MB/s' -f ($hw.NetDownBps / 1048576.0)
+        } else {
+            '{0:0} KB/s' -f ($hw.NetDownBps / 1024.0)
+        }
+    } else { '0 KB/s' }
+    $upTxt = if ($null -ne $hw.NetUpBps) {
+        if ($hw.NetUpBps -ge 1048576.0) {
+            '{0:0.0} MB/s' -f ($hw.NetUpBps / 1048576.0)
+        } else {
+            '{0:0} KB/s' -f ($hw.NetUpBps / 1024.0)
+        }
+    } else { '0 KB/s' }
+
+    $headerParts = @()
+    if ($null -ne $hw.CpuTempC) { $headerParts += "CPU $($hw.CpuTempC)${deg}C" }
+    if ($null -ne $hw.GpuTempC) { $headerParts += "GPU $($hw.GpuTempC)${deg}C" }
+    $headerParts += "$downArrow $downTxt $upArrow $upTxt"
+    $detailSysTemps.Text = ($headerParts -join " $([char]0x00B7) ")
 
     $cpuW = if ($detailCpuTrack.ActualWidth -gt 20) { $detailCpuTrack.ActualWidth } else { 180.0 }
     $ramW = if ($detailRamTrack.ActualWidth -gt 20) { $detailRamTrack.ActualWidth } else { 180.0 }
@@ -3229,24 +3316,6 @@ $updateHwUI = {
         $detailGpuBar.Width = 0
         $detailGpuVal.Text  = if ($null -ne $hw.GpuTempC) { "--%  $($hw.GpuTempC)${deg}C" } else { '--%' }
     }
-
-    $downArrow = [char]0x2193
-    $upArrow   = [char]0x2191
-    $downTxt = if ($null -ne $hw.NetDownBps) {
-        if ($hw.NetDownBps -ge 1048576.0) {
-            '{0:0.0} MB/s' -f ($hw.NetDownBps / 1048576.0)
-        } else {
-            '{0:0} KB/s' -f ($hw.NetDownBps / 1024.0)
-        }
-    } else { '0 KB/s' }
-    $upTxt = if ($null -ne $hw.NetUpBps) {
-        if ($hw.NetUpBps -ge 1048576.0) {
-            '{0:0.0} MB/s' -f ($hw.NetUpBps / 1048576.0)
-        } else {
-            '{0:0} KB/s' -f ($hw.NetUpBps / 1024.0)
-        }
-    } else { '0 KB/s' }
-    $detailNetVal.Text = "$downArrow $downTxt  $upArrow $upTxt"
 }
 
 $updateBtUI = {
@@ -3355,6 +3424,16 @@ $updateBtUI = {
 $btnPrev.Add_Click({ Invoke-MediaCommand -Action 'Previous'; & $updateMediaUI })
 $btnPlay.Add_Click({ Invoke-MediaCommand -Action 'Toggle';   & $updateMediaUI })
 $btnNext.Add_Click({ Invoke-MediaCommand -Action 'Next';     & $updateMediaUI })
+$btnLoop.Add_Click({
+    $script:LoopMode = ($script:LoopMode + 1) % 4
+    $script:LastLoopSeekUtc = [DateTime]::MinValue
+    if ($script:LoopMode -eq 3) {
+        Set-NativeRepeatMode -Mode 'Track'
+    } else {
+        Set-NativeRepeatMode -Mode 'None'
+    }
+    Update-LoopButtonUI
+})
 
 $miPlayPause.Add_Click({ Invoke-MediaCommand -Action 'Toggle';   & $updateMediaUI })
 $miNext.Add_Click({      Invoke-MediaCommand -Action 'Next';     & $updateMediaUI })
