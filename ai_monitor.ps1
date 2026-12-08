@@ -1540,6 +1540,32 @@ $script:HwPollScript = {
         } catch {}
     }
 
+    # Velocidad de Red en tiempo real (Get-NetAdapterStatistics entre ciclos)
+    $netDownBps = $null
+    $netUpBps   = $null
+    try {
+        $stats = Get-NetAdapterStatistics -ErrorAction SilentlyContinue
+        if ($stats) {
+            $rxTotal = [double]0
+            $txTotal = [double]0
+            foreach ($st in $stats) {
+                $rxTotal += [double]$st.ReceivedBytes
+                $txTotal += [double]$st.SentBytes
+            }
+            $nowUtc = [DateTime]::UtcNow
+            if ($null -ne $script:PrevNetTime) {
+                $dtSec = ($nowUtc - $script:PrevNetTime).TotalSeconds
+                if ($dtSec -gt 0.25) {
+                    $netDownBps = [Math]::Max(0.0, ($rxTotal - $script:PrevNetRx) / $dtSec)
+                    $netUpBps   = [Math]::Max(0.0, ($txTotal - $script:PrevNetTx) / $dtSec)
+                }
+            }
+            $script:PrevNetRx   = $rxTotal
+            $script:PrevNetTx   = $txTotal
+            $script:PrevNetTime = $nowUtc
+        }
+    } catch {}
+
     return [PSCustomObject]@{
         CpuPct     = $cpuPct
         RamPct     = $ramPct
@@ -1548,6 +1574,8 @@ $script:HwPollScript = {
         GpuPct     = $gpuPct
         CpuTempC   = $cpuTempC
         GpuTempC   = $gpuTempC
+        NetDownBps = $netDownBps
+        NetUpBps   = $netUpBps
     }
 }
 
@@ -1563,6 +1591,8 @@ $script:HwState = [PSCustomObject]@{
     GpuPct     = $null
     CpuTempC   = $null
     GpuTempC   = $null
+    NetDownBps = $null
+    NetUpBps   = $null
 }
 
 function Start-HardwareRefresh {
@@ -1851,33 +1881,26 @@ $expandedHeight  = 238.0
                         </StackPanel>
                     </Border>
 
-                    <!-- Pildora interna minimalista Gemini (bajo demanda: oculta por defecto) -->
-                    <Border x:Name="CompactGeminiPill" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="6,3,7,3" VerticalAlignment="Center">
+                    <!-- Pildora compacta unificada de IA dual (✦ 94% | ✳ 80%, sin recortes) -->
+                    <Border x:Name="CompactAiPill" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="10,3,12,3" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
-                                <Canvas Width="24" Height="24">
-                                    <Path Data="M 12,1.5 C 12.6,7.8 16.2,11.4 22.5,12 C 16.2,12.6 12.6,16.2 12,22.5 C 11.4,16.2 7.8,12.6 1.5,12 C 7.8,11.4 11.4,7.8 12,1.5 Z" Fill="{StaticResource GemBarBrush}"/>
-                                </Canvas>
-                            </Viewbox>
-                            <Border Width="34" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" ClipToBounds="True">
-                                <Border x:Name="CompactGeminiBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource GemBarBrush}"/>
-                            </Border>
-                            <TextBlock x:Name="CompactGeminiPct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center" Margin="5,0,0,0"/>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Pildora interna Claude (asterisco radial terracota #D97757, oculta sin ~/.claude) -->
-                    <Border x:Name="CompactClaudePill" Visibility="Collapsed" Margin="5,0,0,0" CornerRadius="11" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" Padding="6,3,7,3" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
-                                <Canvas Width="24" Height="24">
-                                    <Path Data="M 12,2.5 L 12,21.5 M 3.8,7.2 L 20.2,16.8 M 20.2,7.2 L 3.8,16.8 M 2.5,12 L 21.5,12" Stroke="#D97757" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                </Canvas>
-                            </Viewbox>
-                            <Border Width="34" Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" ClipToBounds="True">
-                                <Border x:Name="CompactClaudeBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource CldBarBrush}"/>
-                            </Border>
-                            <TextBlock x:Name="CompactClaudePct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center" Margin="5,0,0,0"/>
+                            <StackPanel x:Name="CompactGemGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                                <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M 12,1.5 C 12.6,7.8 16.2,11.4 22.5,12 C 16.2,12.6 12.6,16.2 12,22.5 C 11.4,16.2 7.8,12.6 1.5,12 C 7.8,11.4 11.4,7.8 12,1.5 Z" Fill="{StaticResource VolBarBrush}"/>
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock x:Name="CompactGeminiPct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <TextBlock x:Name="CompactAiSep" Text="|" Foreground="#52525B" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" Margin="6,0,6,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                            <StackPanel x:Name="CompactCldGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                                <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M 12,2.5 L 12,21.5 M 3.8,7.2 L 20.2,16.8 M 20.2,7.2 L 3.8,16.8 M 2.5,12 L 21.5,12" Stroke="#F59E0B" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock x:Name="CompactClaudePct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 
@@ -1984,8 +2007,8 @@ $expandedHeight  = 238.0
                                 </StackPanel>
                             </Border>
 
-                            <!-- Tarjeta Claude (oculta mientras no exista ~/.claude) -->
-                            <Border x:Name="DetailClaudeCard" Grid.Column="2" Width="180" Visibility="Collapsed" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" CornerRadius="10" Padding="9,6">
+                            <!-- Tarjeta Claude (oculta mientras claude.exe no este activo) -->
+                            <Border x:Name="DetailClaudeCard" Grid.Column="2" Visibility="Collapsed" Background="#CC121215" BorderBrush="#18FFFFFF" BorderThickness="0.75" CornerRadius="10" Padding="9,6">
                                 <StackPanel>
                                     <Grid>
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
@@ -2043,7 +2066,7 @@ $expandedHeight  = 238.0
                                 </Grid>
 
                                 <!-- Fila GPU -->
-                                <Grid>
+                                <Grid Margin="0,0,0,4">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="30"/>
                                         <ColumnDefinition Width="*"/>
@@ -2054,6 +2077,16 @@ $expandedHeight  = 238.0
                                         <Border x:Name="DetailGpuBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource HwBarBrush}"/>
                                     </Border>
                                     <TextBlock x:Name="DetailGpuVal" Grid.Column="2" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+
+                                <!-- Fila Red en tiempo real -->
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="30"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Red" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="DetailNetVal" Grid.Column="1" Text="&#x2193; 0 KB/s  &#x2191; 0 KB/s" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -2110,12 +2143,12 @@ $btnNext          = $window.FindName('BtnNext')
 $compactCpuPct    = $window.FindName('CompactCpuPct')
 $compactRamPct    = $window.FindName('CompactRamPct')
 $compactGpuPct    = $window.FindName('CompactGpuPct')
-$compactGemPill   = $window.FindName('CompactGeminiPill')
+$compactAiPill    = $window.FindName('CompactAiPill')
+$compactGemGroup  = $window.FindName('CompactGemGroup')
 $compactGemPct    = $window.FindName('CompactGeminiPct')
-$compactGemBar    = $window.FindName('CompactGeminiBar')
-$compactCldPill   = $window.FindName('CompactClaudePill')
+$compactAiSep     = $window.FindName('CompactAiSep')
+$compactCldGroup  = $window.FindName('CompactCldGroup')
 $compactCldPct    = $window.FindName('CompactClaudePct')
-$compactCldBar    = $window.FindName('CompactClaudeBar')
 $detailTitle      = $window.FindName('DetailTitle')
 $detailSub        = $window.FindName('DetailSub')
 $detailSourceBdgB = $window.FindName('DetailSourceBadgeBorder')
@@ -2149,6 +2182,7 @@ $detailRamVal     = $window.FindName('DetailRamVal')
 $detailGpuTrack   = $window.FindName('DetailGpuTrack')
 $detailGpuBar     = $window.FindName('DetailGpuBar')
 $detailGpuVal     = $window.FindName('DetailGpuVal')
+$detailNetVal     = $window.FindName('DetailNetVal')
 $compactBtPill    = $window.FindName('CompactBtPill')
 $compactBtIcon    = $window.FindName('CompactBtIcon')
 $compactBtPct     = $window.FindName('CompactBtPct')
@@ -2166,7 +2200,7 @@ $script:BtRedBd        = $script:BrushConverter.ConvertFromString('#4DEF4444')
 $script:BtTrackBg      = $script:BrushConverter.ConvertFromString('#27272A')
 $script:BtNameFg       = $script:BrushConverter.ConvertFromString('#D4D4D8')
 $script:BtFontMain     = New-Object System.Windows.Media.FontFamily('Segoe UI Variable Small, Segoe UI')
-$script:CurrentExpandedHeight = 136.0
+$script:CurrentExpandedHeight = 154.0
 $script:IsMediaVisible = $null
 $script:LastAgProcState = $null
 $script:LastCldProcState = $null
@@ -2176,10 +2210,10 @@ function Update-ExpandedHeight {
     $seekVisible  = ($mediaVisible -and $detailSeekRow.Visibility -eq [System.Windows.Visibility]::Visible)
     $aiVisible    = ($detailAiGrid.Visibility -eq [System.Windows.Visibility]::Visible)
     $btCount      = @($script:BtDevices).Count
-    $h = 136.0
+    $h = 154.0
     if ($mediaVisible) { $h += 40.0 }
     if ($seekVisible)  { $h += 18.0 }
-    if ($aiVisible)    { $h += 62.0 }
+    if ($aiVisible)    { $h += 66.0 }
     if ($btCount -gt 0) { $h += (36.0 + ($btCount * 19.0)) }
     $script:CurrentExpandedHeight = $h
 
@@ -2998,8 +3032,10 @@ $updateAiUI = {
         $showClaude = $true
     }
 
-    $compactGemPill.Visibility = if ($showGemini) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
-    $compactCldPill.Visibility = if ($showClaude) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $compactGemGroup.Visibility = if ($showGemini) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $compactCldGroup.Visibility = if ($showClaude) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $compactAiSep.Visibility    = if ($showGemini -and $showClaude) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $compactAiPill.Visibility   = if ($showGemini -or $showClaude)  { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
 
     if ($showGemini -or $showClaude) {
         $detailAiGrid.Visibility = [System.Windows.Visibility]::Visible
@@ -3014,8 +3050,8 @@ $updateAiUI = {
         $detailCldCard.Visibility  = [System.Windows.Visibility]::Visible
         $detailGemCol.Width        = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
         $detailCldSpacer.Width     = [System.Windows.GridLength]::new(8)
-        $detailCldCol.Width        = [System.Windows.GridLength]::Auto
-        $detailCldCard.Width       = 180
+        $detailCldCol.Width        = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+        $detailCldCard.Width       = [double]::NaN
     } elseif ($showGemini) {
         $detailGemCard.Visibility  = [System.Windows.Visibility]::Visible
         $detailCldCard.Visibility  = [System.Windows.Visibility]::Collapsed
@@ -3035,16 +3071,13 @@ $updateAiUI = {
         $detailCldSpacer.Width     = [System.Windows.GridLength]::new(0)
     }
 
-    $compactMaxW = 34.0
-    $gemDetailMaxW = if ($detailGemTrack.ActualWidth -gt 20) { $detailGemTrack.ActualWidth } elseif ($showClaude) { 160.0 } else { 320.0 }
-    $cldDetailMaxW = if ($detailCldTrack.ActualWidth -gt 20) { $detailCldTrack.ActualWidth } elseif ($showGemini) { 160.0 } else { 320.0 }
+    $gemDetailMaxW = if ($detailGemTrack.ActualWidth -gt 20) { $detailGemTrack.ActualWidth } elseif ($showClaude) { 165.0 } else { 320.0 }
+    $cldDetailMaxW = if ($detailCldTrack.ActualWidth -gt 20) { $detailCldTrack.ActualWidth } elseif ($showGemini) { 165.0 } else { 320.0 }
 
     if ($showGemini -and $gem.Available -and $null -ne $gem.Percent) {
         $p = [Math]::Max(0, [Math]::Min(100, [int]$gem.Percent))
         $gBrush = Get-AiEnergyBrush -RemainingPct $p
         $compactGemPct.Text = "$p%"
-        $compactGemBar.Width = [Math]::Round($compactMaxW * ($p / 100.0))
-        $compactGemBar.Background = $gBrush
         $detailGemPct.Text = "$p%"
         $detailGemBar.Width = [Math]::Round($gemDetailMaxW * ($p / 100.0))
         $detailGemBar.Background = $gBrush
@@ -3052,7 +3085,6 @@ $updateAiUI = {
         $detailGemMeta.Text = $gem.Detail
     } else {
         $compactGemPct.Text = '--'
-        $compactGemBar.Width = 0
         $detailGemPct.Text = '--'
         $detailGemBar.Width = 0
         $detailGemTitle.Text = 'Gemini'
@@ -3063,8 +3095,6 @@ $updateAiUI = {
         $p = [Math]::Max(0, [Math]::Min(100, [int]$cld.Percent))
         $cBrush = Get-AiEnergyBrush -RemainingPct $p
         $compactCldPct.Text = "$p%"
-        $compactCldBar.Width = [Math]::Round($compactMaxW * ($p / 100.0))
-        $compactCldBar.Background = $cBrush
         $detailCldPct.Text = "$p%"
         $detailCldBar.Width = [Math]::Round($cldDetailMaxW * ($p / 100.0))
         $detailCldBar.Background = $cBrush
@@ -3072,7 +3102,6 @@ $updateAiUI = {
         $detailCldMeta.Text = $cld.Detail
     } else {
         $compactCldPct.Text = '--'
-        $compactCldBar.Width = 0
         $detailCldPct.Text = '--'
         $detailCldBar.Width = 0
         $detailCldTitle.Text = 'Claude'
@@ -3200,6 +3229,24 @@ $updateHwUI = {
         $detailGpuBar.Width = 0
         $detailGpuVal.Text  = if ($null -ne $hw.GpuTempC) { "--%  $($hw.GpuTempC)${deg}C" } else { '--%' }
     }
+
+    $downArrow = [char]0x2193
+    $upArrow   = [char]0x2191
+    $downTxt = if ($null -ne $hw.NetDownBps) {
+        if ($hw.NetDownBps -ge 1048576.0) {
+            '{0:0.0} MB/s' -f ($hw.NetDownBps / 1048576.0)
+        } else {
+            '{0:0} KB/s' -f ($hw.NetDownBps / 1024.0)
+        }
+    } else { '0 KB/s' }
+    $upTxt = if ($null -ne $hw.NetUpBps) {
+        if ($hw.NetUpBps -ge 1048576.0) {
+            '{0:0.0} MB/s' -f ($hw.NetUpBps / 1048576.0)
+        } else {
+            '{0:0} KB/s' -f ($hw.NetUpBps / 1024.0)
+        }
+    } else { '0 KB/s' }
+    $detailNetVal.Text = "$downArrow $downTxt  $upArrow $upTxt"
 }
 
 $updateBtUI = {
