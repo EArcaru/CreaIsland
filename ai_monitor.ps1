@@ -21,7 +21,7 @@ $script:ConfigPath     = Join-Path $script:ScriptDir 'config.json'
 
 function Read-IslandConfig {
     $scale = 1.0
-    $alwaysVisible = $true
+    $alwaysVisible = $false
     if (Test-Path $script:ConfigPath) {
         try {
             $cfg = Get-Content -Path $script:ConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json
@@ -2505,7 +2505,7 @@ $expandedHeight  = 238.0
                 ClipToBounds="True">
             <Border.ContextMenu>
                 <ContextMenu x:Name="IslandContextMenu" Background="#181A20" Foreground="#F8FAFC" BorderBrush="#2AFFFFFF" BorderThickness="1">
-                    <MenuItem x:Name="CtxAlwaysVisible" Header="Siempre visible (Fijo)" IsCheckable="True" IsChecked="True"/>
+                    <MenuItem x:Name="CtxAlwaysVisible" Header="Siempre visible (Fijo): Desactivado" IsCheckable="True" IsChecked="False"/>
                     <Separator/>
                     <MenuItem x:Name="CtxCenter" Header="Centrar arriba"/>
                     <MenuItem x:Name="CtxHide" Header="Ocultar CreaIsland"/>
@@ -3642,6 +3642,7 @@ $autoHideTimer.Add_Tick({
             }
         } else {
             $script:HoverRevealed = $false
+            $window.Topmost = $true
             Set-IslandAutoHidden -Hide $false
             [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
         }
@@ -3667,7 +3668,7 @@ $miNext         = New-Object System.Windows.Forms.ToolStripMenuItem('Siguiente')
 $miPrev         = New-Object System.Windows.Forms.ToolStripMenuItem('Anterior')
 $miSep2         = New-Object System.Windows.Forms.ToolStripSeparator
 $miToggleIsland = New-Object System.Windows.Forms.ToolStripMenuItem('Ocultar CreaIsland')
-$miTopMost      = New-Object System.Windows.Forms.ToolStripMenuItem('Siempre visible (Fijo)')
+$miTopMost      = New-Object System.Windows.Forms.ToolStripMenuItem('Siempre visible (Fijo): Desactivado')
 $miTopMost.Checked = $script:AlwaysVisible
 $miSizeMenu     = New-Object System.Windows.Forms.ToolStripMenuItem('Tama' + [char]0x00F1 + 'o de la isla')
 $miSizeCompact  = New-Object System.Windows.Forms.ToolStripMenuItem('Compacto (85%)')
@@ -4248,8 +4249,13 @@ function Set-AlwaysVisibleMode {
         [bool]$Persist = $true
     )
     $script:AlwaysVisible = $Enabled
+    $label = if ($Enabled) { "$([char]0x2713) Siempre visible (Fijo): Activado" } else { 'Siempre visible (Fijo): Desactivado' }
+    $miTopMost.Text = $label
     $miTopMost.Checked = $Enabled
-    if ($null -ne $ctxAlwaysVisible) { $ctxAlwaysVisible.IsChecked = $Enabled }
+    if ($null -ne $ctxAlwaysVisible) {
+        $ctxAlwaysVisible.Header = $label
+        $ctxAlwaysVisible.IsChecked = $Enabled
+    }
     if ($Enabled) {
         $window.Topmost = $true
         if (-not $script:UserHidden) {
