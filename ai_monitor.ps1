@@ -433,6 +433,84 @@ public static class AmdAdlReader {
         try { if (_adl1Ok) { ADL_Main_Control_Destroy(); _adl1Ok = false; } } catch {}
     }
 }
+
+public static class CoreAudioVolume {
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    private class MMDeviceEnumeratorComObject {}
+
+    [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDeviceEnumerator {
+        int NotImpl1();
+        [PreserveSig]
+        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice);
+    }
+
+    [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDevice {
+        [PreserveSig]
+        int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+    }
+
+    [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAudioEndpointVolume {
+        int RegisterControlChangeNotify(IntPtr pNotify);
+        int UnregisterControlChangeNotify(IntPtr pNotify);
+        int GetChannelCount(out uint pnChannelCount);
+        int SetMasterVolumeLevel(float fLevelDB, ref Guid pguidEventContext);
+        int SetMasterVolumeLevelScalar(float fLevel, ref Guid pguidEventContext);
+        int GetMasterVolumeLevel(out float pfLevelDB);
+        int GetMasterVolumeLevelScalar(out float pfLevel);
+        int SetChannelVolumeLevel(uint nChannel, float fLevelDB, ref Guid pguidEventContext);
+        int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, ref Guid pguidEventContext);
+        int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+        int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+        int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, ref Guid pguidEventContext);
+        int GetMute(out bool pbMute);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    private static IAudioEndpointVolume GetEndpoint() {
+        var enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+        IMMDevice dev;
+        if (enumerator.GetDefaultAudioEndpoint(0, 1, out dev) != 0 || dev == null) return null;
+        Guid iid = typeof(IAudioEndpointVolume).GUID;
+        object obj;
+        if (dev.Activate(ref iid, 23, IntPtr.Zero, out obj) != 0 || obj == null) return null;
+        return obj as IAudioEndpointVolume;
+    }
+
+    public static int StepVolume(int deltaPercent) {
+        try {
+            var ep = GetEndpoint();
+            if (ep != null) {
+                float cur = 0.0f;
+                if (ep.GetMasterVolumeLevelScalar(out cur) == 0) {
+                    int curPct = (int)Math.Round(cur * 100.0f);
+                    int nextPct = Math.Max(0, Math.Min(100, curPct + deltaPercent));
+                    Guid ctx = Guid.Empty;
+                    if (deltaPercent > 0) {
+                        bool isMuted;
+                        if (ep.GetMute(out isMuted) == 0 && isMuted) {
+                            ep.SetMute(false, ref ctx);
+                        }
+                    }
+                    ep.SetMasterVolumeLevelScalar(nextPct / 100.0f, ref ctx);
+                    return nextPct;
+                }
+            }
+        } catch {}
+
+        // Fallback via teclas multimedia VK_VOLUME_UP (0xAF) / VK_VOLUME_DOWN (0xAE)
+        try {
+            byte vk = (byte)(deltaPercent > 0 ? 0xAF : 0xAE);
+            keybd_event(vk, 0, 0, UIntPtr.Zero);
+            keybd_event(vk, 0, 2, UIntPtr.Zero);
+        } catch {}
+        return -1;
+    }
+}
 "@
 
 # Carga de tipos WinRT nativos
@@ -440,6 +518,7 @@ $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSession, Windows.Media.Control, ContentType = WindowsRuntime]
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
 $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus, Windows.Media.Control, ContentType = WindowsRuntime]
+$null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionTimelineProperties, Windows.Media.Control, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.DataReaderLoadOperation, Windows.Storage.Streams, ContentType = WindowsRuntime]
@@ -886,17 +965,57 @@ function Get-MediaSnapshot {
         }
     }
 
+    $hasTimeline = $false
+    $startTicks  = [int64]0
+    $endTicks    = [int64]0
+    $posTicks    = [int64]0
+    try {
+        $tl = $session.GetTimelineProperties()
+        if ($null -ne $tl) {
+            $sT = [int64]$tl.StartTime.Ticks
+            $eT = [int64]$tl.EndTime.Ticks
+            $pT = [int64]$tl.Position.Ticks
+            if ($eT -gt $sT) {
+                if ($isPlaying -and $tl.LastUpdatedTime -and $tl.LastUpdatedTime.Year -gt 2000) {
+                    $elapsed = ([DateTimeOffset]::UtcNow - $tl.LastUpdatedTime).Ticks
+                    if ($elapsed -gt 0 -and $elapsed -lt ([TimeSpan]::FromHours(6).Ticks)) {
+                        $pT += $elapsed
+                    }
+                }
+                if ($pT -lt $sT) { $pT = $sT }
+                if ($pT -gt $eT) { $pT = $eT }
+                $hasTimeline = $true
+                $startTicks  = $sT
+                $endTicks    = $eT
+                $posTicks    = $pT
+            }
+        }
+    } catch {}
+
     return [PSCustomObject]@{
-        HasSession = $true
-        IsPlaying  = $isPlaying
-        Status     = $statusStr
-        Source     = $source
-        Title      = $title.Trim()
-        Artist     = $displayArtist
-        Album      = $album.Trim()
-        TrackKey   = $trackKey
-        ThumbImage = $thumbImg
+        HasSession  = $true
+        IsPlaying   = $isPlaying
+        Status      = $statusStr
+        Source      = $source
+        Title       = $title.Trim()
+        Artist      = $displayArtist
+        Album       = $album.Trim()
+        TrackKey    = $trackKey
+        ThumbImage  = $thumbImg
+        HasTimeline = $hasTimeline
+        StartTicks  = $startTicks
+        EndTicks    = $endTicks
+        PosTicks    = $posTicks
     }
+}
+
+function Invoke-MediaSeek {
+    param([int64]$PositionTicks)
+    try {
+        $session = Get-ActiveMediaSession
+        if ($null -eq $session) { return }
+        $null = Invoke-WinRTAwait -Operation ($session.TryChangePlaybackPositionAsync($PositionTicks)) -ResultType ([bool]) -TimeoutMs 1000
+    } catch {}
 }
 
 function Invoke-MediaCommand {
@@ -1270,6 +1389,8 @@ $script:AiState = [PSCustomObject]@{
     Claude = @{ Available = $false; Visible = $false; Percent = $null; Source = 'Claude'; Detail = 'Claude inactivo' }
     UpdatedAt = '--:--'
 }
+$script:LastValidGemini = $null
+$script:LastValidClaude = $null
 
 function Start-AiQuotaRefresh {
     if ($null -ne $script:AiJobHandle) { return }
@@ -1290,7 +1411,39 @@ function Complete-AiQuotaRefreshIfReady {
     try {
         $out = $script:AiJobPs.EndInvoke($script:AiJobHandle)
         if ($out -and $out.Count -gt 0) {
-            $script:AiState = $out[0]
+            $fresh = $out[0]
+
+            # Cache en memoria del ultimo estado valido para Gemini (evita parpadeos a 0% o vacio ante timeouts/locks)
+            if ($fresh.Gemini -and $fresh.Gemini.Available -and $null -ne $fresh.Gemini.Percent) {
+                $script:LastValidGemini = @{
+                    Available = $true
+                    Percent   = [int]$fresh.Gemini.Percent
+                    Source    = [string]$fresh.Gemini.Source
+                    Detail    = [string]$fresh.Gemini.Detail
+                }
+            } elseif ($fresh.Gemini -and $fresh.Gemini.Visible -and $null -ne $script:LastValidGemini) {
+                $fresh.Gemini.Available = $true
+                $fresh.Gemini.Percent   = $script:LastValidGemini.Percent
+                $fresh.Gemini.Source    = $script:LastValidGemini.Source
+                $fresh.Gemini.Detail    = $script:LastValidGemini.Detail
+            }
+
+            # Cache en memoria del ultimo estado valido para Claude
+            if ($fresh.Claude -and $fresh.Claude.Available -and $null -ne $fresh.Claude.Percent) {
+                $script:LastValidClaude = @{
+                    Available = $true
+                    Percent   = [int]$fresh.Claude.Percent
+                    Source    = [string]$fresh.Claude.Source
+                    Detail    = [string]$fresh.Claude.Detail
+                }
+            } elseif ($fresh.Claude -and $fresh.Claude.Visible -and $null -ne $script:LastValidClaude) {
+                $fresh.Claude.Available = $true
+                $fresh.Claude.Percent   = $script:LastValidClaude.Percent
+                $fresh.Claude.Source    = $script:LastValidClaude.Source
+                $fresh.Claude.Detail    = $script:LastValidClaude.Detail
+            }
+
+            $script:AiState = $fresh
         }
     } catch {} finally {
         if ($script:AiJobPs) { $script:AiJobPs.Dispose() }
@@ -1586,6 +1739,10 @@ $expandedHeight  = 238.0
             <GradientStop Color="#D4D4D8" Offset="0.0"/>
             <GradientStop Color="#F8FAFC" Offset="1.0"/>
         </LinearGradientBrush>
+        <LinearGradientBrush x:Key="VolBarBrush" StartPoint="0,0.5" EndPoint="1,0.5">
+            <GradientStop Color="#008599" Offset="0.0"/>
+            <GradientStop Color="#4B89FF" Offset="1.0"/>
+        </LinearGradientBrush>
         <Style x:Key="MediaBtn" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="#D4D4D8"/>
@@ -1636,7 +1793,8 @@ $expandedHeight  = 238.0
             </Border.RenderTransform>
 
             <StackPanel Orientation="Vertical">
-                <!-- FILA COMPACTA ULTRA-FINA (34px) -->
+                <!-- FILA COMPACTA ULTRA-FINA (34px) + OVERLAY TEMPORAL DE VOLUMEN -->
+                <Grid Height="32">
                 <StackPanel Orientation="Horizontal" Height="32" Margin="5,0,6,0" VerticalAlignment="Center">
                     <!-- Bloque multimedia compacto (oculto por defecto hasta detectar sesion activa) -->
                     <StackPanel x:Name="CompactMediaSection" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed" Opacity="0">
@@ -1736,30 +1894,66 @@ $expandedHeight  = 238.0
                     </Border>
                 </StackPanel>
 
+                <!-- Indicador contextual temporal de volumen (~1.5s al girar la rueda del mouse) -->
+                <Border x:Name="CompactVolOverlay" Visibility="Collapsed" Background="#F208080A" CornerRadius="16" Padding="12,0" VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Viewbox Width="12" Height="12" VerticalAlignment="Center" Margin="0,0,6,0">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="M 4,9.5 L 8.5,9.5 L 14,5 L 14,19 L 8.5,14.5 L 4,14.5 Z" Fill="#4B89FF"/>
+                                <Path Data="M 17,8.5 C 18.8,10.2 18.8,13.8 17,15.5 M 19.8,6.2 C 22.8,9.2 22.8,14.8 19.8,17.8" Stroke="#008599" StrokeThickness="2.0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            </Canvas>
+                        </Viewbox>
+                        <TextBlock Text="VOL" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                        <Border Width="96" Height="4.5" CornerRadius="2.25" Background="#27272A" VerticalAlignment="Center" ClipToBounds="True">
+                            <Border x:Name="CompactVolBar" Width="0" HorizontalAlignment="Left" CornerRadius="2.25" Background="{StaticResource VolBarBrush}"/>
+                        </Border>
+                        <TextBlock x:Name="CompactVolPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="10" VerticalAlignment="Center" Margin="7,0,0,0" MinWidth="28" TextAlignment="Right"/>
+                    </StackPanel>
+                </Border>
+                </Grid>
+
                 <!-- PANEL EXPANDIBLE EN HOVER -->
                 <Border x:Name="DetailPanel" Margin="10,2,10,9" Padding="0,8,0,0" BorderBrush="#1AFFFFFF" BorderThickness="0,1,0,0" MinWidth="360" MaxWidth="460" Visibility="Collapsed">
                     <StackPanel Orientation="Vertical">
-                        <!-- Detalle completo de musica -->
-                        <Grid x:Name="DetailMediaSection" Margin="0,0,0,8" Visibility="Collapsed">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" Margin="0,0,8,0">
-                                <TextBlock x:Name="DetailTitle" Text="Sin reproduccion activa" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis"/>
-                                <TextBlock x:Name="DetailSub" Text="Abre Spotify o YouTube Music en Edge/Chrome" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="10" TextTrimming="CharacterEllipsis"/>
-                            </StackPanel>
-                            <Border x:Name="DetailSourceBadgeBorder" Grid.Column="1" CornerRadius="9" Background="#CC121215" BorderBrush="#1FFFFFFF" BorderThickness="0.75" Padding="7,2.5,8,2.5" VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Viewbox x:Name="DetailPlatformIconBox" Width="12" Height="12" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="Collapsed">
-                                        <Canvas Width="24" Height="24">
-                                            <Path x:Name="DetailPlatformPath" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                                        </Canvas>
-                                    </Viewbox>
-                                    <TextBlock x:Name="DetailSourceBadge" Text="EN ESPERA" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center"/>
+                        <!-- Detalle completo de musica + barra de progreso interactiva (Seek) -->
+                        <StackPanel x:Name="DetailMediaSection" Margin="0,0,0,8" Visibility="Collapsed">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                    <TextBlock x:Name="DetailTitle" Text="Sin reproduccion activa" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Display, Segoe UI" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="DetailSub" Text="Abre Spotify o YouTube Music en Edge/Chrome" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="10" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
-                            </Border>
-                        </Grid>
+                                <Border x:Name="DetailSourceBadgeBorder" Grid.Column="1" CornerRadius="9" Background="#CC121215" BorderBrush="#1FFFFFFF" BorderThickness="0.75" Padding="7,2.5,8,2.5" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Viewbox x:Name="DetailPlatformIconBox" Width="12" Height="12" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="Collapsed">
+                                            <Canvas Width="24" Height="24">
+                                                <Path x:Name="DetailPlatformPath" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock x:Name="DetailSourceBadge" Text="EN ESPERA" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- Barra de progreso multimedia interactiva (clic para buscar posicion) -->
+                            <Grid x:Name="DetailSeekRow" Margin="0,5,0,0" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="DetailPosText" Grid.Column="0" Text="0:00" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9" VerticalAlignment="Center" MinWidth="26"/>
+                                <Grid x:Name="DetailSeekTrack" Grid.Column="1" Height="12" Margin="6,0,6,0" Background="Transparent" Cursor="Hand" VerticalAlignment="Center">
+                                    <Border Height="4" CornerRadius="2" Background="#27272A" VerticalAlignment="Center" ClipToBounds="True">
+                                        <Border x:Name="DetailSeekBar" Width="0" HorizontalAlignment="Left" CornerRadius="2" Background="#F8FAFC"/>
+                                    </Border>
+                                </Grid>
+                                <TextBlock x:Name="DetailDurText" Grid.Column="2" Text="0:00" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9" VerticalAlignment="Center" MinWidth="26" TextAlignment="Right"/>
+                            </Grid>
+                        </StackPanel>
 
                         <!-- Desglose IA bajo demanda: oculto por defecto mientras Antigravity / Claude no esten activos -->
                         <Grid x:Name="DetailAiGrid" Visibility="Collapsed">
@@ -1894,8 +2088,16 @@ $pillBorder       = $window.FindName('PillBorder')
 $pillScale        = $window.FindName('PillScale')
 $compactMediaSec  = $window.FindName('CompactMediaSection')
 $compactMediaSc   = $window.FindName('CompactMediaScale')
+$compactVolOver   = $window.FindName('CompactVolOverlay')
+$compactVolBar    = $window.FindName('CompactVolBar')
+$compactVolPct    = $window.FindName('CompactVolPct')
 $detailPanel      = $window.FindName('DetailPanel')
 $detailMediaSec   = $window.FindName('DetailMediaSection')
+$detailSeekRow    = $window.FindName('DetailSeekRow')
+$detailPosText    = $window.FindName('DetailPosText')
+$detailSeekTrack  = $window.FindName('DetailSeekTrack')
+$detailSeekBar    = $window.FindName('DetailSeekBar')
+$detailDurText    = $window.FindName('DetailDurText')
 $artImage         = $window.FindName('ArtImage')
 $artFallback      = $window.FindName('ArtFallback')
 $compactPlatBadge = $window.FindName('CompactPlatformBadge')
@@ -1971,11 +2173,13 @@ $script:LastCldProcState = $null
 
 function Update-ExpandedHeight {
     $mediaVisible = ($detailMediaSec.Visibility -eq [System.Windows.Visibility]::Visible)
-    $aiVisible = ($detailAiGrid.Visibility -eq [System.Windows.Visibility]::Visible)
-    $btCount   = @($script:BtDevices).Count
+    $seekVisible  = ($mediaVisible -and $detailSeekRow.Visibility -eq [System.Windows.Visibility]::Visible)
+    $aiVisible    = ($detailAiGrid.Visibility -eq [System.Windows.Visibility]::Visible)
+    $btCount      = @($script:BtDevices).Count
     $h = 136.0
     if ($mediaVisible) { $h += 40.0 }
-    if ($aiVisible) { $h += 62.0 }
+    if ($seekVisible)  { $h += 18.0 }
+    if ($aiVisible)    { $h += 62.0 }
     if ($btCount -gt 0) { $h += (36.0 + ($btCount * 19.0)) }
     $script:CurrentExpandedHeight = $h
 
@@ -1983,6 +2187,51 @@ function Update-ExpandedHeight {
         $pillBorder.BeginAnimation([System.Windows.FrameworkElement]::HeightProperty, $null)
         $pillBorder.Height = $h
     }
+}
+
+function Format-MediaTime {
+    param([int64]$Ticks)
+    if ($Ticks -lt 0) { $Ticks = 0 }
+    $ts = [TimeSpan]::FromTicks($Ticks)
+    if ($ts.TotalHours -ge 1) {
+        return ('{0}:{1:00}:{2:00}' -f [int][Math]::Floor($ts.TotalHours), $ts.Minutes, $ts.Seconds)
+    }
+    return ('{0}:{1:00}' -f [int][Math]::Floor($ts.TotalMinutes), $ts.Seconds)
+}
+
+$script:TimelineHasData    = $false
+$script:TimelineStartTicks = [int64]0
+$script:TimelineEndTicks   = [int64]0
+$script:TimelinePosTicks   = [int64]0
+
+function Update-MediaSeekUI {
+    param($Snap)
+    $hadSeek = ($detailSeekRow.Visibility -eq [System.Windows.Visibility]::Visible)
+    if ($null -eq $Snap -or -not $Snap.HasSession -or -not $Snap.HasTimeline -or $Snap.EndTicks -le $Snap.StartTicks) {
+        $script:TimelineHasData = $false
+        $detailSeekRow.Visibility = [System.Windows.Visibility]::Collapsed
+        $detailSeekBar.Width = 0
+        if ($hadSeek) { Update-ExpandedHeight }
+        return
+    }
+
+    $script:TimelineHasData    = $true
+    $script:TimelineStartTicks = [int64]$Snap.StartTicks
+    $script:TimelineEndTicks   = [int64]$Snap.EndTicks
+    $script:TimelinePosTicks   = [int64]$Snap.PosTicks
+
+    $durTicks = [double]($script:TimelineEndTicks - $script:TimelineStartTicks)
+    $relTicks = [double]($script:TimelinePosTicks - $script:TimelineStartTicks)
+    $ratio    = [Math]::Max(0.0, [Math]::Min(1.0, ($relTicks / $durTicks)))
+
+    $detailSeekRow.Visibility = [System.Windows.Visibility]::Visible
+    $detailPosText.Text = Format-MediaTime -Ticks ([int64]$relTicks)
+    $detailDurText.Text = Format-MediaTime -Ticks ([int64]$durTicks)
+
+    $trackW = if ($detailSeekTrack.ActualWidth -gt 20) { $detailSeekTrack.ActualWidth } else { 250.0 }
+    $detailSeekBar.Width = [Math]::Round($trackW * $ratio)
+
+    if (-not $hadSeek) { Update-ExpandedHeight }
 }
 
 function Set-MediaSectionVisible {
@@ -2358,14 +2607,62 @@ $window.Add_ContentRendered({
     [void]$window.Dispatcher.BeginInvoke([Action]$ensureVisible, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
 })
 
-# Arrastrable si el usuario quiere moverla (sin bloquear los botones)
+# Arrastrable si el usuario quiere moverla (sin bloquear los botones ni la barra de seek)
 $pillBorder.Add_MouseLeftButtonDown({
     param($sender, $e)
     if ($e.OriginalSource -is [System.Windows.Controls.Button]) { return }
+    if ($e.Handled) { return }
     try {
         $script:UserDragged = $true
         $window.DragMove()
     } catch {}
+})
+
+# Seek interactivo al hacer clic en la barra de progreso multimedia
+$detailSeekTrack.Add_MouseLeftButtonDown({
+    param($sender, $e)
+    $e.Handled = $true
+    if (-not $script:TimelineHasData) { return }
+    $trackW = $detailSeekTrack.ActualWidth
+    if ($trackW -le 0) { return }
+    $durTicks = $script:TimelineEndTicks - $script:TimelineStartTicks
+    if ($durTicks -le 0) { return }
+
+    $clickX = $e.GetPosition($detailSeekTrack).X
+    $ratio  = [Math]::Max(0.0, [Math]::Min(1.0, ($clickX / $trackW)))
+    $relTicks = [int64][Math]::Round($durTicks * $ratio)
+    $targetTicks = $script:TimelineStartTicks + $relTicks
+
+    $detailSeekBar.Width = [Math]::Round($trackW * $ratio)
+    $detailPosText.Text  = Format-MediaTime -Ticks $relTicks
+    $script:TimelinePosTicks = $targetTicks
+    Invoke-MediaSeek -PositionTicks $targetTicks
+})
+
+# Control contextual de volumen maestro con la rueda del mouse (~1.5s HUD temporal)
+$volHideTimer = New-Object System.Windows.Threading.DispatcherTimer
+$volHideTimer.Interval = [TimeSpan]::FromMilliseconds(1500)
+$volHideTimer.Add_Tick({
+    $volHideTimer.Stop()
+    $compactVolOver.Visibility = [System.Windows.Visibility]::Collapsed
+})
+
+$window.Add_PreviewMouseWheel({
+    param($sender, $e)
+    if ($script:IsAutoHidden) { return }
+    $e.Handled = $true
+    $step = if ($e.Delta -gt 0) { 2 } else { -2 }
+    $newVol = [CoreAudioVolume]::StepVolume($step)
+    if ($newVol -ge 0) {
+        $compactVolPct.Text  = "$newVol%"
+        $compactVolBar.Width = [Math]::Round(96.0 * ($newVol / 100.0))
+    } else {
+        $compactVolPct.Text  = if ($step -gt 0) { '+' } else { '-' }
+        $compactVolBar.Width = 48
+    }
+    $compactVolOver.Visibility = [System.Windows.Visibility]::Visible
+    $volHideTimer.Stop()
+    $volHideTimer.Start()
 })
 
 # Animacion suave Expand / Collapse en Hover
@@ -2591,6 +2888,7 @@ $updateMediaUI = {
     $snap = Get-MediaSnapshot -PreviousTrackKey $script:LastTrackKey -NeedThumb $needThumb
 
     Set-MediaSectionVisible -Visible ([bool]$snap.HasSession) -Immediate ($null -eq $script:IsMediaVisible)
+    Update-MediaSeekUI -Snap $snap
 
     # Si aun no tenemos caratula para la pista actual y WinRT acaba de entregarla o el cache la tiene, aplicarla
     if ($snap.TrackKey -eq $script:LastTrackKey -and -not $script:HasArtForCurrentTrack) {
@@ -2811,6 +3109,12 @@ function Sync-AiProcessPresence {
         $changed = $true
         if ($agNow) {
             $script:AiState.Gemini.Visible = $true
+            if ($null -ne $script:LastValidGemini) {
+                $script:AiState.Gemini.Available = $true
+                $script:AiState.Gemini.Percent   = $script:LastValidGemini.Percent
+                $script:AiState.Gemini.Source    = $script:LastValidGemini.Source
+                $script:AiState.Gemini.Detail    = $script:LastValidGemini.Detail
+            }
             $opened = $true
         } else {
             $script:AiState.Gemini.Visible   = $false
@@ -2824,6 +3128,12 @@ function Sync-AiProcessPresence {
         $changed = $true
         if ($cldNow) {
             $script:AiState.Claude.Visible = $true
+            if ($null -ne $script:LastValidClaude) {
+                $script:AiState.Claude.Available = $true
+                $script:AiState.Claude.Percent   = $script:LastValidClaude.Percent
+                $script:AiState.Claude.Source    = $script:LastValidClaude.Source
+                $script:AiState.Claude.Detail    = $script:LastValidClaude.Detail
+            }
             $opened = $true
         } else {
             $script:AiState.Claude.Visible   = $false
@@ -3075,6 +3385,7 @@ $aiTimer.Add_Tick({ Start-AiQuotaRefresh })
 
 $miExit.Add_Click({
     $autoHideTimer.Stop()
+    $volHideTimer.Stop()
     $hwTimer.Stop()
     $btTimer.Stop()
     $mediaTimer.Stop()
@@ -3087,6 +3398,7 @@ $miExit.Add_Click({
 
 $window.Add_Closed({
     $autoHideTimer.Stop()
+    $volHideTimer.Stop()
     $hwTimer.Stop()
     $btTimer.Stop()
     $mediaTimer.Stop()
