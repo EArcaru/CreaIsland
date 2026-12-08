@@ -667,6 +667,59 @@ public static class EtwFpsMonitor {
         public IntPtr Context;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UNSIGNED_RATIO {
+        public uint uiNumerator;
+        public uint uiDenominator;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private struct DWM_TIMING_INFO {
+        public uint cbSize;
+        public UNSIGNED_RATIO rateRefresh;
+        public ulong qpcRefreshPeriod;
+        public UNSIGNED_RATIO rateCompose;
+        public ulong qpcVBlank;
+        public ulong cRefresh;
+        public uint cDXRefresh;
+        public ulong qpcCompose;
+        public ulong cFrame;
+        public uint cDXPresent;
+        public ulong cRefreshFrame;
+        public ulong cFrameSubmitted;
+        public uint cDXPresentSubmitted;
+        public ulong cFrameConfirmed;
+        public uint cDXPresentConfirmed;
+        public ulong cRefreshConfirmed;
+        public uint cDXRefreshConfirmed;
+        public ulong cFramesLate;
+        public ulong cFramesOutstanding;
+        public ulong cFrameDisplayed;
+        public ulong qpcFrameDisplayed;
+        public ulong cRefreshFrameDisplayed;
+        public ulong cFrameComplete;
+        public ulong qpcFrameComplete;
+        public ulong cFramePending;
+        public ulong qpcFramePending;
+        public ulong cFramesDisplayed;
+        public ulong cFramesComplete;
+        public ulong cFramesPending;
+        public ulong cFramesAvailable;
+        public ulong cFramesDropped;
+        public ulong cFramesMissed;
+        public ulong cRefreshNextDisplayed;
+        public ulong cRefreshNextPresented;
+        public ulong cRefreshesDisplayed;
+        public ulong cRefreshesPresented;
+        public ulong cRefreshStarted;
+        public ulong cPixelsReceived;
+        public ulong cPixelsDrawn;
+        public ulong cBuffersEmpty;
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetCompositionTimingInfo(IntPtr hwnd, ref DWM_TIMING_INFO pTimingInfo);
+
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
     private static extern uint StartTraceW(out ulong sessionHandle, string sessionName, IntPtr properties);
 
@@ -692,6 +745,10 @@ public static class EtwFpsMonitor {
     };
     private static bool _started = false;
     private static bool _running = false;
+    private static uint _lastStartRc = 0;
+    private static long _totalCallbacks = 0;
+    private static ulong _prevDwmFrame = 0;
+    private static long _prevDwmMs = 0;
     private static ulong _sessionHandle = 0;
     private static ulong _traceHandle = unchecked((ulong)-1);
     private static EventRecordCallbackDelegate _pinnedCallback = null;
@@ -723,13 +780,14 @@ public static class EtwFpsMonitor {
 
     private static void OnEventRecord(IntPtr recordPtr) {
         if (recordPtr == IntPtr.Zero) return;
+        System.Threading.Interlocked.Increment(ref _totalCallbacks);
         try {
             int data1 = Marshal.ReadInt32(recordPtr, 24);
             ushort eventId = (ushort)Marshal.ReadInt16(recordPtr, 40);
             int provTag = 0;
             if (data1 == DxgiData1 && (eventId == 42 || eventId == 43 || eventId == 44 || eventId == 45 || eventId == 46 || eventId == 54 || eventId == 55 || eventId == 64 || eventId == 65)) {
                 provTag = 1;
-            } else if (data1 == DwmCoreData1 && (eventId == 15 || eventId == 16 || eventId == 45 || eventId == 46)) {
+            } else if (data1 == DwmCoreData1 && (eventId == 15 || eventId == 16 || eventId == 45 || eventId == 46 || eventId == 61 || eventId == 62 || eventId == 63 || eventId == 65)) {
                 provTag = 2;
             } else if (data1 == D3d9Data1 && eventId == 1) {
                 provTag = 3;
@@ -753,6 +811,35 @@ public static class EtwFpsMonitor {
         } catch {}
     }
 
+    public static int ReadDwmTimingFps() {
+        try {
+            DWM_TIMING_INFO ti = new DWM_TIMING_INFO();
+            ti.cbSize = (uint)Marshal.SizeOf(typeof(DWM_TIMING_INFO));
+            if (DwmGetCompositionTimingInfo(IntPtr.Zero, ref ti) != 0) return 0;
+
+            long nowMs = _sw.ElapsedMilliseconds;
+            ulong curFrame = ti.cFrame;
+            if (_prevDwmMs == 0 || curFrame < _prevDwmFrame) {
+                _prevDwmFrame = curFrame;
+                _prevDwmMs = nowMs;
+                return 0;
+            }
+            double dtSec = (nowMs - _prevDwmMs) / 1000.0;
+            if (dtSec < 0.25) return 0;
+            ulong dFrames = curFrame - _prevDwmFrame;
+            _prevDwmFrame = curFrame;
+            _prevDwmMs = nowMs;
+            int fps = (int)Math.Round(dFrames / dtSec);
+            return (fps > 0 && fps <= 1000) ? fps : 0;
+        } catch {
+            return 0;
+        }
+    }
+
+    public static string GetDiagSummary() {
+        return string.Format("Running={0} StartRc={1} Callbacks={2}", _running, _lastStartRc, System.Threading.Interlocked.Read(ref _totalCallbacks));
+    }
+
     public static void EnsureStarted() {
         if (_started) return;
         lock (_lock) {
@@ -767,6 +854,7 @@ public static class EtwFpsMonitor {
             IntPtr startProps = AllocTraceProperties(out totalSize);
             uint rc;
             try { rc = StartTraceW(out _sessionHandle, SessionName, startProps); } finally { Marshal.FreeHGlobal(startProps); }
+            _lastStartRc = rc;
             if (rc != 0) return;
 
             Guid dxgi = DxgiProviderGuid;
@@ -2422,8 +2510,12 @@ $script:HwPollScript = {
             return [PSCustomObject]@{ Pid = $bestPid; Fps = $bestFps }
         }
 
-        # Fallback DX11 Flip-Model en ventana: si hay un juego activo sin minimizar (incluso si ExecutablePath esta protegido por Vanguard) cuyo PID directo dio 0 FPS, usar FPS de dwm.exe
-        if ($dwmFps -gt 0 -and $null -ne $script:ProcPathMap) {
+        # Fallback DX11 Flip-Model en ventana / modo sin Admin: si hay un juego activo sin minimizar cuyo PID directo dio 0 FPS, usar FPS de dwm.exe (ETW) o DwmGetCompositionTimingInfo (sin Admin)
+        $dwmTimingFps = 0
+        try { $dwmTimingFps = [EtwFpsMonitor]::ReadDwmTimingFps() } catch {}
+        $fallbackFps = if ($dwmFps -gt 0) { $dwmFps } elseif ($dwmTimingFps -gt 0) { $dwmTimingFps } else { 0 }
+
+        if ($fallbackFps -gt 0 -and $null -ne $script:ProcPathMap) {
             foreach ($entry in $script:ProcPathMap.GetEnumerator()) {
                 $gPid  = [uint32]$entry.Key
                 $gName = $entry.Value.Name
@@ -2433,7 +2525,7 @@ $script:HwPollScript = {
                                ($gName -and ($script:GameBarNames.Contains($gName) -or ($knownGames -contains $gName)))
                 if ($isKnownGame) {
                     if ([IslandWin32]::HasNonMinimizedWindow($gPid)) {
-                        return [PSCustomObject]@{ Pid = $gPid; Fps = $dwmFps }
+                        return [PSCustomObject]@{ Pid = $gPid; Fps = $fallbackFps; Source = (if ($dwmFps -gt 0) { 'DWM-ETW' } else { 'DWM-Timing' }) }
                     }
                 }
             }
@@ -2441,13 +2533,24 @@ $script:HwPollScript = {
         return $null
     }
 
-    # Contador de FPS pasivo y seguro via ETW nativo (persiste sobre juegos activos incluso al hacer Alt+Tab)
+    # Contador de FPS pasivo y seguro via ETW nativo + fallback DwmGetCompositionTimingInfo (persiste sobre juegos activos incluso al hacer Alt+Tab)
     $fps = $null
     try {
         $pidFpsMap = [EtwFpsMonitor]::ReadAllPidFps()
         $activeGame = Get-ActiveGameProcess -PidFpsDict $pidFpsMap
         if ($null -ne $activeGame -and $activeGame.Fps -gt 0) {
             $fps = [int]$activeGame.Fps
+        }
+        if ($null -eq $script:FpsPollCount) { $script:FpsPollCount = 0 }
+        $script:FpsPollCount++
+        if (-not $script:FpsDiagLogged -and ($script:FpsPollCount -ge 2 -or $null -ne $fps)) {
+            $script:FpsDiagLogged = $true
+            $etwDiag = [EtwFpsMonitor]::GetDiagSummary()
+            $rawCount = if ($pidFpsMap) { $pidFpsMap.Count } else { 0 }
+            $agTxt = if ($activeGame) { "Pid=$($activeGame.Pid) Fps=$($activeGame.Fps)" } else { 'none' }
+            if (-not [string]::IsNullOrWhiteSpace($LogPath)) {
+                "$(Get-Date -Format 'HH:mm:ss.fff') FpsDiag: $etwDiag RawPids=$rawCount ActiveGame=[$agTxt] Result=$fps" | Out-File -FilePath $LogPath -Encoding UTF8 -Append
+            }
         }
     } catch {}
 
