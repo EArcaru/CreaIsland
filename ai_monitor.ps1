@@ -2511,11 +2511,11 @@ $script:HwPollScript = {
 
         if ($null -ne $PidFpsDict -and $PidFpsDict.Count -gt 0) {
             foreach ($kv in $PidFpsDict.GetEnumerator()) {
-                $pId = [uint32]$kv.Key
+                $procId = [uint32]$kv.Key
                 $pFps = [int]$kv.Value
                 if ($pFps -le 0) { continue }
 
-                $info = if ($script:ProcPathMap.ContainsKey($pId)) { $script:ProcPathMap[$pId] } else { $null }
+                $info = if ($script:ProcPathMap.ContainsKey($procId)) { $script:ProcPathMap[$procId] } else { $null }
                 $pName = if ($info) { $info.Name } else { '' }
                 $pPath = if ($info) { $info.Path } else { '' }
 
@@ -2535,12 +2535,12 @@ $script:HwPollScript = {
                 }
 
                 if ($isGame) {
-                    if ($pId -eq $fgPid) {
+                    if ($procId -eq $fgPid) {
                         $fgGameFps = $pFps
                     }
                     if ($pFps -gt $bestFps) {
                         $bestFps = $pFps
-                        $bestPid = $pId
+                        $bestPid = $procId
                     }
                 }
             }
