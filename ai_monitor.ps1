@@ -550,6 +550,9 @@ public static class EtwFpsMonitor {
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate void EventRecordCallbackDelegate(IntPtr eventRecord);
 
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate bool BufferCallbackDelegate(IntPtr logfile);
+
     [StructLayout(LayoutKind.Sequential)]
     private struct WNODE_HEADER {
         public uint BufferSize;
@@ -745,16 +748,20 @@ public static class EtwFpsMonitor {
     };
     private static bool _started = false;
     private static bool _running = false;
+    private static bool _traceThreadDone = false;
     private static uint _lastStartRc = 0;
     private static uint _lastProcessRc = 0;
+    private static long _bufferCallbacks = 0;
     private static long _totalCallbacks = 0;
     private static ulong _prevDwmFrame = 0;
+    private static uint _prevDxPresent = 0;
     private static long _prevDwmMs = 0;
     private static ulong _sessionHandle = 0;
     private static ulong _traceHandle = unchecked((ulong)-1);
     private static IntPtr _logfilePtr = IntPtr.Zero;
     private static IntPtr _loggerNamePtr = IntPtr.Zero;
     private static EventRecordCallbackDelegate _pinnedCallback = null;
+    private static BufferCallbackDelegate _pinnedBufCallback = null;
     private static System.Threading.Thread _traceThread = null;
     private static readonly System.Diagnostics.Stopwatch _sw = System.Diagnostics.Stopwatch.StartNew();
     private static long _lastReadMs = 0;
@@ -814,6 +821,11 @@ public static class EtwFpsMonitor {
         } catch {}
     }
 
+    private static bool OnBufferCallback(IntPtr logfilePtr) {
+        System.Threading.Interlocked.Increment(ref _bufferCallbacks);
+        return _running;
+    }
+
     public static int ReadDwmTimingFps() {
         try {
             DWM_TIMING_INFO ti = new DWM_TIMING_INFO();
@@ -822,17 +834,22 @@ public static class EtwFpsMonitor {
 
             long nowMs = _sw.ElapsedMilliseconds;
             ulong curFrame = ti.cFrame;
+            uint curDx = ti.cDXPresent;
             if (_prevDwmMs == 0 || curFrame < _prevDwmFrame) {
                 _prevDwmFrame = curFrame;
+                _prevDxPresent = curDx;
                 _prevDwmMs = nowMs;
                 return 0;
             }
             double dtSec = (nowMs - _prevDwmMs) / 1000.0;
             if (dtSec < 0.25) return 0;
             ulong dFrames = curFrame - _prevDwmFrame;
+            ulong dDx = (curDx >= _prevDxPresent) ? (ulong)(curDx - _prevDxPresent) : 0UL;
+            ulong best = (dDx > dFrames) ? dDx : dFrames;
             _prevDwmFrame = curFrame;
+            _prevDxPresent = curDx;
             _prevDwmMs = nowMs;
-            int fps = (int)Math.Round(dFrames / dtSec);
+            int fps = (int)Math.Round(best / dtSec);
             return (fps > 0 && fps <= 1000) ? fps : 0;
         } catch {
             return 0;
@@ -840,7 +857,7 @@ public static class EtwFpsMonitor {
     }
 
     public static string GetDiagSummary() {
-        return string.Format("Running={0} StartRc={1} ProcRc={2} Callbacks={3}", _running, _lastStartRc, _lastProcessRc, System.Threading.Interlocked.Read(ref _totalCallbacks));
+        return string.Format("Running={0} StartRc={1} Done={2} ProcRc={3} BufCB={4} Callbacks={5}", _running, _lastStartRc, _traceThreadDone, _lastProcessRc, System.Threading.Interlocked.Read(ref _bufferCallbacks), System.Threading.Interlocked.Read(ref _totalCallbacks));
     }
 
     public static void EnsureStarted() {
@@ -868,7 +885,9 @@ public static class EtwFpsMonitor {
             EnableTraceEx2(_sessionHandle, ref dwmCore, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE, KEYWORD_DWMCORE, 0, 0, IntPtr.Zero);
 
             _pinnedCallback = new EventRecordCallbackDelegate(OnEventRecord);
+            _pinnedBufCallback = new BufferCallbackDelegate(OnBufferCallback);
             IntPtr cbPtr = Marshal.GetFunctionPointerForDelegate(_pinnedCallback);
+            IntPtr bufCbPtr = Marshal.GetFunctionPointerForDelegate(_pinnedBufCallback);
 
             // Buffer nativo exacto para EVENT_TRACE_LOGFILEW (x64 = 448 bytes; evita errores de marshaling con arrays internos nulos)
             int lfSize = (IntPtr.Size == 8) ? 448 : 424;
@@ -880,10 +899,12 @@ public static class EtwFpsMonitor {
             if (IntPtr.Size == 8) {
                 Marshal.WriteIntPtr(_logfilePtr, 8, _loggerNamePtr);
                 Marshal.WriteInt32(_logfilePtr, 28, modeFlags);
+                Marshal.WriteIntPtr(_logfilePtr, 400, bufCbPtr);
                 Marshal.WriteIntPtr(_logfilePtr, 424, cbPtr);
             } else {
                 Marshal.WriteIntPtr(_logfilePtr, 4, _loggerNamePtr);
                 Marshal.WriteInt32(_logfilePtr, 20, modeFlags);
+                Marshal.WriteIntPtr(_logfilePtr, 396, bufCbPtr);
                 Marshal.WriteIntPtr(_logfilePtr, 412, cbPtr);
             }
 
@@ -894,12 +915,15 @@ public static class EtwFpsMonitor {
             }
 
             _running = true;
+            _traceThreadDone = false;
             _lastReadMs = _sw.ElapsedMilliseconds;
             _traceThread = new System.Threading.Thread(() => {
                 try {
                     ulong[] handles = new ulong[] { _traceHandle };
                     _lastProcessRc = ProcessTrace(handles, 1, IntPtr.Zero, IntPtr.Zero);
-                } catch {}
+                } catch {} finally {
+                    _traceThreadDone = true;
+                }
             });
             _traceThread.IsBackground = true;
             _traceThread.Name = "CreaIslandEtwFps";
@@ -2566,7 +2590,7 @@ $script:HwPollScript = {
         }
         if ($null -eq $script:FpsPollCount) { $script:FpsPollCount = 0 }
         $script:FpsPollCount++
-        if (-not $script:FpsDiagLogged -and ($script:FpsPollCount -ge 2 -or $null -ne $fps)) {
+        if (-not $script:FpsDiagLogged -and ($script:FpsPollCount -ge 3 -or $null -ne $fps)) {
             $script:FpsDiagLogged = $true
             $etwDiag = [EtwFpsMonitor]::GetDiagSummary()
             $rawCount = if ($pidFpsMap) { $pidFpsMap.Count } else { 0 }
