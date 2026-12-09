@@ -730,7 +730,7 @@ public static class EtwFpsMonitor {
     private static extern uint EnableTraceEx2(ulong sessionHandle, ref Guid providerId, uint controlCode, byte level, ulong matchAnyKeyword, ulong matchAllKeyword, uint timeout, IntPtr enableParameters);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
-    private static extern ulong OpenTraceW(ref EVENT_TRACE_LOGFILEW logfile);
+    private static extern ulong OpenTraceW(IntPtr logfile);
 
     [DllImport("advapi32.dll")]
     private static extern uint ProcessTrace(ulong[] handleArray, uint handleCount, IntPtr startTime, IntPtr endTime);
@@ -746,11 +746,14 @@ public static class EtwFpsMonitor {
     private static bool _started = false;
     private static bool _running = false;
     private static uint _lastStartRc = 0;
+    private static uint _lastProcessRc = 0;
     private static long _totalCallbacks = 0;
     private static ulong _prevDwmFrame = 0;
     private static long _prevDwmMs = 0;
     private static ulong _sessionHandle = 0;
     private static ulong _traceHandle = unchecked((ulong)-1);
+    private static IntPtr _logfilePtr = IntPtr.Zero;
+    private static IntPtr _loggerNamePtr = IntPtr.Zero;
     private static EventRecordCallbackDelegate _pinnedCallback = null;
     private static System.Threading.Thread _traceThread = null;
     private static readonly System.Diagnostics.Stopwatch _sw = System.Diagnostics.Stopwatch.StartNew();
@@ -837,7 +840,7 @@ public static class EtwFpsMonitor {
     }
 
     public static string GetDiagSummary() {
-        return string.Format("Running={0} StartRc={1} Callbacks={2}", _running, _lastStartRc, System.Threading.Interlocked.Read(ref _totalCallbacks));
+        return string.Format("Running={0} StartRc={1} ProcRc={2} Callbacks={3}", _running, _lastStartRc, _lastProcessRc, System.Threading.Interlocked.Read(ref _totalCallbacks));
     }
 
     public static void EnsureStarted() {
@@ -865,12 +868,26 @@ public static class EtwFpsMonitor {
             EnableTraceEx2(_sessionHandle, ref dwmCore, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE, KEYWORD_DWMCORE, 0, 0, IntPtr.Zero);
 
             _pinnedCallback = new EventRecordCallbackDelegate(OnEventRecord);
-            EVENT_TRACE_LOGFILEW logfile = new EVENT_TRACE_LOGFILEW();
-            logfile.LoggerName = SessionName;
-            logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
-            logfile.EventRecordCallback = _pinnedCallback;
+            IntPtr cbPtr = Marshal.GetFunctionPointerForDelegate(_pinnedCallback);
 
-            _traceHandle = OpenTraceW(ref logfile);
+            // Buffer nativo exacto para EVENT_TRACE_LOGFILEW (x64 = 448 bytes; evita errores de marshaling con arrays internos nulos)
+            int lfSize = (IntPtr.Size == 8) ? 448 : 424;
+            _logfilePtr = Marshal.AllocHGlobal(lfSize);
+            for (int i = 0; i < lfSize; i++) Marshal.WriteByte(_logfilePtr, i, 0);
+            _loggerNamePtr = Marshal.StringToHGlobalUni(SessionName);
+
+            int modeFlags = unchecked((int)(PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD));
+            if (IntPtr.Size == 8) {
+                Marshal.WriteIntPtr(_logfilePtr, 8, _loggerNamePtr);
+                Marshal.WriteInt32(_logfilePtr, 28, modeFlags);
+                Marshal.WriteIntPtr(_logfilePtr, 424, cbPtr);
+            } else {
+                Marshal.WriteIntPtr(_logfilePtr, 4, _loggerNamePtr);
+                Marshal.WriteInt32(_logfilePtr, 20, modeFlags);
+                Marshal.WriteIntPtr(_logfilePtr, 412, cbPtr);
+            }
+
+            _traceHandle = OpenTraceW(_logfilePtr);
             if (_traceHandle == INVALID_PROCESSTRACE_HANDLE) {
                 Stop();
                 return;
@@ -881,7 +898,7 @@ public static class EtwFpsMonitor {
             _traceThread = new System.Threading.Thread(() => {
                 try {
                     ulong[] handles = new ulong[] { _traceHandle };
-                    ProcessTrace(handles, 1, IntPtr.Zero, IntPtr.Zero);
+                    _lastProcessRc = ProcessTrace(handles, 1, IntPtr.Zero, IntPtr.Zero);
                 } catch {}
             });
             _traceThread.IsBackground = true;
@@ -965,6 +982,8 @@ public static class EtwFpsMonitor {
             try { ControlTraceW(_sessionHandle, SessionName, stopProps, EVENT_TRACE_CONTROL_STOP); } finally { Marshal.FreeHGlobal(stopProps); }
             _sessionHandle = 0;
         } catch {}
+        try { if (_logfilePtr != IntPtr.Zero) { Marshal.FreeHGlobal(_logfilePtr); _logfilePtr = IntPtr.Zero; } } catch {}
+        try { if (_loggerNamePtr != IntPtr.Zero) { Marshal.FreeHGlobal(_loggerNamePtr); _loggerNamePtr = IntPtr.Zero; } } catch {}
     }
 }
 
@@ -2527,7 +2546,7 @@ $script:HwPollScript = {
                 $isKnownGame = ($gPath -and ($script:GameBarPaths.Contains($gPath) -or ($gPath -match $libPattern))) -or
                                ($gName -and ($script:GameBarNames.Contains($gName) -or ($knownGames -contains $gName)))
                 if ($isKnownGame) {
-                    if ([IslandWin32]::HasNonMinimizedWindow($gPid)) {
+                    if (($knownGames -contains $gName) -or [IslandWin32]::HasNonMinimizedWindow($gPid)) {
                         return [PSCustomObject]@{ Pid = $gPid; Fps = $fallbackFps; Source = $fallbackSrc }
                     }
                 }
