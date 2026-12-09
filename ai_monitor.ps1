@@ -2511,15 +2511,17 @@ $script:HwPollScript = {
         }
 
         $excludedExact = @(
-            'brave', 'chrome', 'msedge', 'firefox', 'discord', 'obs64',
-            'explorer', 'dwm', 'powershell', 'pwsh', 'upc'
+            'brave', 'chrome', 'msedge', 'firefox', 'opera', 'discord', 'obs64',
+            'explorer', 'dwm', 'csrss', 'powershell', 'pwsh', 'upc',
+            'gamebar', 'gamebarftserver', 'exitlag'
         )
         $excludedPatterns = @(
             '*leagueclient*', '*riotclient*', '*riot*', '*steam*', '*epicgames*',
             '*battlenet*', '*battle.net*', '*eaapp*', '*eadesktop*', '*ubisoft*',
             '*gog*', '*xbox*', '*blitz*', '*overwolf*', '*porofessor*',
             '*mobalytics*', '*webhelper*', '*webview*', '*cef*',
-            '*crashhandler*', '*antigravity*', '*spotify*', '*electron*'
+            '*crashhandler*', '*antigravity*', '*spotify*', '*electron*',
+            'nvidia*', 'amd*', '*exitlag*', '*gamebar*'
         )
         $knownGames = @(
             'league of legends', 'valorant-win64-shipping', 'wow', 'wowclassic', 'wowt',
@@ -2528,9 +2530,14 @@ $script:HwPollScript = {
         $libPattern = '(?i)\\(Riot Games|Steam\\steamapps|Epic Games|Battle\.net|World of Warcraft|MuOnline)\\'
 
         function Test-IsExcludedProc {
-            param([string]$ProcName)
-            if ([string]::IsNullOrWhiteSpace($ProcName)) { return $false }
-            if ($knownGames -contains $ProcName) { return $false }
+            param([string]$ProcName, [string]$ProcPath = '')
+            if (-not [string]::IsNullOrWhiteSpace($ProcName) -and ($knownGames -contains $ProcName)) { return $false }
+            if (-not [string]::IsNullOrWhiteSpace($ProcPath)) {
+                if ($ProcPath -match '(?i)^[A-Z]:\\Windows\\' -or $ProcPath -match '(?i)\\AppData\\Local\\Programs\\') {
+                    return $true
+                }
+            }
+            if ([string]::IsNullOrWhiteSpace($ProcName)) { return $true }
             if ($excludedExact -contains $ProcName) { return $true }
             foreach ($pat in $excludedPatterns) {
                 if ($ProcName -like $pat) { return $true }
@@ -2560,16 +2567,12 @@ $script:HwPollScript = {
                     if ($pFps -gt $dwmFps) { $dwmFps = $pFps }
                     continue
                 }
-                if (Test-IsExcludedProc -ProcName $pName) { continue }
+                if (Test-IsExcludedProc -ProcName $pName -ProcPath $pPath) { continue }
 
-                $isGame = $false
-                if ($pPath -and ($script:GameBarPaths.Contains($pPath) -or ($pPath -match $libPattern))) {
-                    $isGame = $true
-                } elseif ($pName -and ($script:GameBarNames.Contains($pName) -or ($knownGames -contains $pName))) {
-                    $isGame = $true
-                } elseif ($pFps -gt 15) {
-                    $isGame = $true
-                }
+                $isKnownMatchExe = ($knownGames -contains $pName)
+                $isRegisteredGame = ($pPath -and ($script:GameBarPaths.Contains($pPath) -or ($pPath -match $libPattern))) -or
+                                    ($pName -and $script:GameBarNames.Contains($pName))
+                $isGame = $isKnownMatchExe -or ($isRegisteredGame -and [IslandWin32]::HasNonMinimizedWindow($procId))
 
                 if ($isGame) {
                     if ($procId -eq $fgPid) {
@@ -2603,7 +2606,7 @@ $script:HwPollScript = {
                 $gPid  = [uint32]$entry.Key
                 $gName = $entry.Value.Name
                 $gPath = $entry.Value.Path
-                if (Test-IsExcludedProc -ProcName $gName) { continue }
+                if (Test-IsExcludedProc -ProcName $gName -ProcPath $gPath) { continue }
                 $isKnownGame = ($gPath -and ($script:GameBarPaths.Contains($gPath) -or ($gPath -match $libPattern))) -or
                                ($gName -and ($script:GameBarNames.Contains($gName) -or ($knownGames -contains $gName)))
                 if ($isKnownGame) {
