@@ -21,6 +21,7 @@ $script:ConfigPath     = Join-Path $script:ScriptDir 'config.json'
 
 function Read-IslandConfig {
     $scale = 1.0
+    $alwaysVisible = $false
     if (Test-Path $script:ConfigPath) {
         try {
             $cfg = Get-Content -Path $script:ConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json
@@ -28,19 +29,27 @@ function Read-IslandConfig {
                 $v = [double]$cfg.Scale
                 if ($v -ge 0.80 -and $v -le 1.35) { $scale = $v }
             }
+            if ($cfg -and $null -ne $cfg.PSObject.Properties['AlwaysVisible']) {
+                $alwaysVisible = [bool]$cfg.AlwaysVisible
+            }
         } catch {}
     }
-    return [PSCustomObject]@{ Scale = $scale }
+    return [PSCustomObject]@{ Scale = $scale; AlwaysVisible = $alwaysVisible }
 }
 
 function Save-IslandConfig {
-    param([double]$Scale)
+    param(
+        [double]$Scale = $script:UiScale,
+        [bool]$AlwaysVisible = $script:AlwaysVisible
+    )
     try {
-        [PSCustomObject]@{ Scale = $Scale } | ConvertTo-Json | Out-File -FilePath $script:ConfigPath -Encoding UTF8 -Force
+        [PSCustomObject]@{ Scale = $Scale; AlwaysVisible = $AlwaysVisible } | ConvertTo-Json | Out-File -FilePath $script:ConfigPath -Encoding UTF8 -Force
     } catch {}
 }
 
-$script:UiScale = (Read-IslandConfig).Scale
+$script:InitConfig    = Read-IslandConfig
+$script:UiScale       = $script:InitConfig.Scale
+$script:AlwaysVisible = [bool]$script:InitConfig.AlwaysVisible
 
 # Instancia unica por sesion de usuario (antes de limpiar startup.log)
 $createdNew = $false
@@ -83,8 +92,23 @@ public static class IslandWin32 {
         public int Bottom;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT {
+        public int X;
+        public int Y;
+    }
+
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern bool GetCursorPos(out POINT lpPoint);
 
     [DllImport("user32.dll")]
     public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -126,18 +150,85 @@ public static class IslandWin32 {
     public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
     [DllImport("dwmapi.dll")]
+    public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+    [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
     public const int SW_SHOWNA = 8;
+    public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_SHOWWINDOW = 0x0040;
     private const int GWL_EXSTYLE = -20;
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_APPWINDOW = 0x00040000;
     private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     private const int DWMWA_CLOAKED = 14;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWCP_DONOTROUND = 1;
     private const int DWMWA_BORDER_COLOR = 34;
     private const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
+    private static readonly uint OwnProcessId = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+
+    public static void AssertTopMost(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return;
+        SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+
+    public static void HideFromAltTab(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return;
+        int exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
+        int newStyle = (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+        if (newStyle != exStyle) {
+            SetWindowLong(hWnd, GWL_EXSTYLE, newStyle);
+        }
+    }
+
+    public static int[] GetCursorPosition() {
+        POINT pt;
+        if (GetCursorPos(out pt)) {
+            return new int[] { pt.X, pt.Y };
+        }
+        return new int[] { -10000, -10000 };
+    }
+
+    public static bool IsForegroundFullscreen(IntPtr ownHwnd, int monLeft, int monTop, int monRight, int monBottom) {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero || fg == ownHwnd) return false;
+        if (fg == GetShellWindow() || fg == GetDesktopWindow()) return false;
+        if (!IsWindowVisible(fg) || IsIconic(fg)) return false;
+
+        uint fgPid = 0;
+        GetWindowThreadProcessId(fg, out fgPid);
+        if (fgPid == OwnProcessId) return false;
+
+        int cloaked = 0;
+        if (DwmGetWindowAttribute(fg, DWMWA_CLOAKED, out cloaked, Marshal.SizeOf(typeof(int))) == 0 && cloaked != 0) {
+            return false;
+        }
+
+        StringBuilder sb = new StringBuilder(128);
+        GetClassName(fg, sb, sb.Capacity);
+        string cls = sb.ToString();
+        if (IgnoredClasses.Contains(cls)) return false;
+
+        RECT r;
+        if (DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, out r, Marshal.SizeOf(typeof(RECT))) != 0) {
+            if (!GetWindowRect(fg, out r)) return false;
+        }
+
+        int monW = monRight - monLeft;
+        int monH = monBottom - monTop;
+        int winW = r.Right - r.Left;
+        int winH = r.Bottom - r.Top;
+
+        // Condicion B: pantalla completa real (ancho y alto >= 100% del monitor, tolerancia 2px)
+        return (winW >= monW - 2 && winH >= monH - 2 && r.Left <= monLeft + 2 && r.Top <= monTop + 2);
+    }
 
     public static void DisableDwmWindowChrome(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return;
@@ -182,69 +273,71 @@ public static class IslandWin32 {
         int monLeft, int monTop, int monRight, int monBottom,
         int islandLeft, int islandTop, int islandRight, int islandBottom)
     {
-        bool shouldHide = false;
-        IntPtr shellWnd = GetShellWindow();
-        IntPtr desktopWnd = GetDesktopWindow();
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero || fg == ownHwnd) return false;
+        if (fg == GetShellWindow() || fg == GetDesktopWindow()) return false;
+        if (!IsWindowVisible(fg) || IsIconic(fg)) return false;
+
+        uint fgPid = 0;
+        GetWindowThreadProcessId(fg, out fgPid);
+        if (fgPid == OwnProcessId) return false;
+
+        int cloaked = 0;
+        if (DwmGetWindowAttribute(fg, DWMWA_CLOAKED, out cloaked, Marshal.SizeOf(typeof(int))) == 0 && cloaked != 0) {
+            return false;
+        }
+
         StringBuilder sb = new StringBuilder(128);
+        GetClassName(fg, sb, sb.Capacity);
+        string cls = sb.ToString();
+        if (IgnoredClasses.Contains(cls)) return false;
 
+        int exStyle = GetWindowLong(fg, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_TOOLWINDOW) != 0) return false;
+        if ((exStyle & WS_EX_TRANSPARENT) != 0 && (exStyle & WS_EX_NOACTIVATE) != 0) return false;
+
+        RECT r;
+        if (DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, out r, Marshal.SizeOf(typeof(RECT))) != 0) {
+            if (!GetWindowRect(fg, out r)) return false;
+        }
+
+        int w = r.Right - r.Left;
+        int h = r.Bottom - r.Top;
+        if (w < 40 || h < 20) return false;
+
+        // Verificar que la ventana activa este en el mismo monitor que la isla
+        if (r.Right <= monLeft || r.Left >= monRight || r.Bottom <= monTop || r.Top >= monBottom) {
+            return false;
+        }
+
+        // Condicion C: solo oculta si la ventana activa intercepta verticalmente la franja superior Y < 44px en el ancho centrado de la isla
+        int zoneTop = monTop;
+        int zoneBottom = monTop + 44;
+        if (r.Left < islandRight && r.Right > islandLeft && r.Top < zoneBottom && r.Bottom > zoneTop) {
+            return true;
+        }
+
+        // Si el borde superior esta en Y >= 44px, la isla NO se oculta jamas
+        return false;
+    }
+
+    public static bool HasNonMinimizedWindow(uint targetPid) {
+        if (targetPid == 0) return false;
+        bool found = false;
         EnumWindows((hWnd, lParam) => {
-            if (hWnd == ownHwnd || hWnd == shellWnd || hWnd == desktopWnd) return true;
+            uint pid;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (pid != targetPid) return true;
             if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
-
-            int cloaked = 0;
-            if (DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, out cloaked, Marshal.SizeOf(typeof(int))) == 0 && cloaked != 0) {
-                return true;
-            }
-
             RECT r;
             if (!GetWindowRect(hWnd, out r)) return true;
-
-            int w = r.Right - r.Left;
-            int h = r.Bottom - r.Top;
-            if (w < 40 || h < 20) return true;
-
-            // Verificar que la ventana tenga presencia en el monitor principal
-            if (r.Right <= monLeft || r.Left >= monRight || r.Bottom <= monTop || r.Top >= monBottom) {
-                return true;
-            }
-
-            sb.Clear();
-            GetClassName(hWnd, sb, sb.Capacity);
-            string cls = sb.ToString();
-            if (IgnoredClasses.Contains(cls)) return true;
-
-            int exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
-            bool isFullscreen = (r.Left <= monLeft + 4 && r.Top <= monTop + 4 && r.Right >= monRight - 4 && r.Bottom >= monBottom - 4);
-
-            if ((exStyle & WS_EX_TOOLWINDOW) != 0 && !isFullscreen) return true;
-            if ((exStyle & WS_EX_TRANSPARENT) != 0 && (exStyle & WS_EX_NOACTIVATE) != 0 && !isFullscreen) return true;
-
-            // 1) Ventana en pantalla completa (juegos como LoL, videos F11, etc.)
-            if (isFullscreen) {
-                shouldHide = true;
+            if ((r.Right - r.Left) >= 200 && (r.Bottom - r.Top) >= 150) {
+                found = true;
                 return false;
             }
-
-            // 2) Ventana maximizada cuyo centro este en el monitor principal
-            if (IsZoomed(hWnd)) {
-                int cx = (r.Left + r.Right) / 2;
-                int cy = (r.Top + r.Bottom) / 2;
-                if (cx >= monLeft && cx <= monRight && cy >= monTop && cy <= monBottom) {
-                    shouldHide = true;
-                    return false;
-                }
-            }
-
-            // 3) Cualquier ventana normal visible que intersecte la zona superior de la isla
-            if (r.Left < islandRight && r.Right > islandLeft && r.Top < islandBottom && r.Bottom > islandTop) {
-                shouldHide = true;
-                return false;
-            }
-
             return true;
         }, IntPtr.Zero);
-
-        return shouldHide;
+        return found;
     }
 
     public static string DetectBrowserMediaSource(string browserName) {
@@ -431,6 +524,512 @@ public static class AmdAdlReader {
     public static void Shutdown() {
         try { if (_adl2Ctx != IntPtr.Zero) { ADL2_Main_Control_Destroy(_adl2Ctx); _adl2Ctx = IntPtr.Zero; } } catch {}
         try { if (_adl1Ok) { ADL_Main_Control_Destroy(); _adl1Ok = false; } } catch {}
+    }
+}
+
+public static class EtwFpsMonitor {
+    private const string SessionName = "CreaIslandFpsEtw";
+    private const uint WNODE_FLAG_TRACED_GUID = 0x00020000;
+    private const uint EVENT_TRACE_REAL_TIME_MODE = 0x00000100;
+    private const uint EVENT_TRACE_CONTROL_STOP = 1;
+    private const uint EVENT_CONTROL_CODE_ENABLE_PROVIDER = 1;
+    private const byte TRACE_LEVEL_VERBOSE = 5;
+    private const ulong KEYWORD_ALL = 0xFFFFFFFFFFFFFFFFUL;
+    private const ulong KEYWORD_DWMCORE = 0x000200FFUL;
+    private const uint PROCESS_TRACE_MODE_REAL_TIME = 0x00000100;
+    private const uint PROCESS_TRACE_MODE_EVENT_RECORD = 0x10000000;
+    private static readonly ulong INVALID_PROCESSTRACE_HANDLE = unchecked((ulong)-1);
+
+    private static readonly Guid DxgiProviderGuid = new Guid("CA11C036-0102-4A2D-A6AD-F03CFED5D3C9");
+    private static readonly Guid D3d9ProviderGuid = new Guid("783ACA0A-790E-4D7F-8451-AA850511C6B9");
+    private static readonly Guid DwmCoreProviderGuid = new Guid("9E9BBA3C-2E38-40CB-99F4-9E8281425164");
+    private static readonly int DxgiData1 = unchecked((int)0xCA11C036);
+    private const int D3d9Data1 = 0x783ACA0A;
+    private static readonly int DwmCoreData1 = unchecked((int)0x9E9BBA3C);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate void EventRecordCallbackDelegate(IntPtr eventRecord);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate bool BufferCallbackDelegate(IntPtr logfile);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WNODE_HEADER {
+        public uint BufferSize;
+        public uint ProviderId;
+        public ulong HistoricalContext;
+        public long TimeStamp;
+        public Guid Guid;
+        public uint ClientContext;
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EVENT_TRACE_PROPERTIES {
+        public WNODE_HEADER Wnode;
+        public uint BufferSize;
+        public uint MinimumBuffers;
+        public uint MaximumBuffers;
+        public uint MaximumFileSize;
+        public uint LogFileMode;
+        public uint FlushTimer;
+        public uint EnableFlags;
+        public int AgeLimit;
+        public uint NumberOfBuffers;
+        public uint FreeBuffers;
+        public uint EventsLost;
+        public uint BuffersWritten;
+        public uint LogBuffersLost;
+        public uint RealTimeBuffersLost;
+        public IntPtr LoggerThreadId;
+        public uint LogFileNameOffset;
+        public uint LoggerNameOffset;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EVENT_TRACE_HEADER {
+        public ushort Size;
+        public ushort FieldTypeFlags;
+        public uint Version;
+        public uint ThreadId;
+        public uint ProcessId;
+        public long TimeStamp;
+        public Guid Guid;
+        public uint KernelTime;
+        public uint UserTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EVENT_TRACE {
+        public EVENT_TRACE_HEADER Header;
+        public uint InstanceId;
+        public uint ParentInstanceId;
+        public Guid ParentGuid;
+        public IntPtr MofData;
+        public uint MofLength;
+        public uint ClientContext;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SYSTEMTIME {
+        public ushort wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct TIME_ZONE_INFORMATION {
+        public int Bias;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+        public short[] StandardName;
+        public SYSTEMTIME StandardDate;
+        public int StandardBias;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+        public short[] DaylightName;
+        public SYSTEMTIME DaylightDate;
+        public int DaylightBias;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TRACE_LOGFILE_HEADER {
+        public uint BufferSize;
+        public uint Version;
+        public uint ProviderVersion;
+        public uint NumberOfProcessors;
+        public long EndTime;
+        public uint TimerResolution;
+        public uint MaximumFileSize;
+        public uint LogFileMode;
+        public uint BuffersWritten;
+        public Guid LogInstanceGuid;
+        public IntPtr LoggerName;
+        public IntPtr LogFileName;
+        public TIME_ZONE_INFORMATION TimeZone;
+        public long BootTime;
+        public long PerfFreq;
+        public long StartTime;
+        public uint ReservedFlags;
+        public uint BuffersLost;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct EVENT_TRACE_LOGFILEW {
+        [MarshalAs(UnmanagedType.LPWStr)]
+        public string LogFileName;
+        [MarshalAs(UnmanagedType.LPWStr)]
+        public string LoggerName;
+        public long CurrentTime;
+        public uint BuffersRead;
+        public uint ProcessTraceMode;
+        public EVENT_TRACE CurrentEvent;
+        public TRACE_LOGFILE_HEADER LogfileHeader;
+        public IntPtr BufferCallback;
+        public uint BufferSize;
+        public uint Filled;
+        public uint EventsLost;
+        public EventRecordCallbackDelegate EventRecordCallback;
+        public uint IsKernelTrace;
+        public IntPtr Context;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UNSIGNED_RATIO {
+        public uint uiNumerator;
+        public uint uiDenominator;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private struct DWM_TIMING_INFO {
+        public uint cbSize;
+        public UNSIGNED_RATIO rateRefresh;
+        public ulong qpcRefreshPeriod;
+        public UNSIGNED_RATIO rateCompose;
+        public ulong qpcVBlank;
+        public ulong cRefresh;
+        public uint cDXRefresh;
+        public ulong qpcCompose;
+        public ulong cFrame;
+        public uint cDXPresent;
+        public ulong cRefreshFrame;
+        public ulong cFrameSubmitted;
+        public uint cDXPresentSubmitted;
+        public ulong cFrameConfirmed;
+        public uint cDXPresentConfirmed;
+        public ulong cRefreshConfirmed;
+        public uint cDXRefreshConfirmed;
+        public ulong cFramesLate;
+        public ulong cFramesOutstanding;
+        public ulong cFrameDisplayed;
+        public ulong qpcFrameDisplayed;
+        public ulong cRefreshFrameDisplayed;
+        public ulong cFrameComplete;
+        public ulong qpcFrameComplete;
+        public ulong cFramePending;
+        public ulong qpcFramePending;
+        public ulong cFramesDisplayed;
+        public ulong cFramesComplete;
+        public ulong cFramesPending;
+        public ulong cFramesAvailable;
+        public ulong cFramesDropped;
+        public ulong cFramesMissed;
+        public ulong cRefreshNextDisplayed;
+        public ulong cRefreshNextPresented;
+        public ulong cRefreshesDisplayed;
+        public ulong cRefreshesPresented;
+        public ulong cRefreshStarted;
+        public ulong cPixelsReceived;
+        public ulong cPixelsDrawn;
+        public ulong cBuffersEmpty;
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetCompositionTimingInfo(IntPtr hwnd, ref DWM_TIMING_INFO pTimingInfo);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint StartTraceW(out ulong sessionHandle, string sessionName, IntPtr properties);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint ControlTraceW(ulong sessionHandle, string sessionName, IntPtr properties, uint controlCode);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint EnableTraceEx2(ulong sessionHandle, ref Guid providerId, uint controlCode, byte level, ulong matchAnyKeyword, ulong matchAllKeyword, uint timeout, IntPtr enableParameters);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern ulong OpenTraceW(IntPtr logfile);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint ProcessTrace(ulong[] handleArray, uint handleCount, IntPtr startTime, IntPtr endTime);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint CloseTrace(ulong traceHandle);
+
+    private struct EventBatch {
+        public int Count;
+        public long FirstTs;
+        public long LastTs;
+    }
+
+    private static readonly object _lock = new object();
+    private static readonly Dictionary<uint, Dictionary<int, EventBatch>> _pidEventFrames = new Dictionary<uint, Dictionary<int, EventBatch>>();
+    private static readonly HashSet<string> _desktopClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "ApplicationManager_ImmersiveShellWindow"
+    };
+    private static bool _started = false;
+    private static bool _running = false;
+    private static bool _traceThreadDone = false;
+    private static uint _lastStartRc = 0;
+    private static uint _lastProcessRc = 0;
+    private static long _bufferCallbacks = 0;
+    private static long _totalCallbacks = 0;
+    private static ulong _prevDwmFrame = 0;
+    private static uint _prevDxPresent = 0;
+    private static long _prevDwmTicks = 0;
+    private static ulong _sessionHandle = 0;
+    private static ulong _traceHandle = unchecked((ulong)-1);
+    private static IntPtr _logfilePtr = IntPtr.Zero;
+    private static IntPtr _loggerNamePtr = IntPtr.Zero;
+    private static EventRecordCallbackDelegate _pinnedCallback = null;
+    private static BufferCallbackDelegate _pinnedBufCallback = null;
+    private static System.Threading.Thread _traceThread = null;
+    private static readonly System.Diagnostics.Stopwatch _sw = System.Diagnostics.Stopwatch.StartNew();
+    private static long _lastReadTicks = 0;
+    private static readonly uint _ownPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+
+    private static IntPtr AllocTraceProperties(out int totalSize) {
+        int propsSize = Marshal.SizeOf(typeof(EVENT_TRACE_PROPERTIES));
+        int nameBytes = (SessionName.Length + 2) * 2;
+        totalSize = propsSize + nameBytes + 512;
+        IntPtr ptr = Marshal.AllocHGlobal(totalSize);
+        for (int i = 0; i < totalSize; i++) Marshal.WriteByte(ptr, i, 0);
+
+        EVENT_TRACE_PROPERTIES props = new EVENT_TRACE_PROPERTIES();
+        props.Wnode.BufferSize = (uint)totalSize;
+        props.Wnode.ClientContext = 1;
+        props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        props.BufferSize = 64;
+        props.MinimumBuffers = 2;
+        props.MaximumBuffers = 16;
+        props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+        props.FlushTimer = 1;
+        props.LoggerNameOffset = (uint)propsSize;
+        Marshal.StructureToPtr(props, ptr, false);
+        return ptr;
+    }
+
+    private static void OnEventRecord(IntPtr recordPtr) {
+        if (recordPtr == IntPtr.Zero) return;
+        System.Threading.Interlocked.Increment(ref _totalCallbacks);
+        try {
+            int data1 = Marshal.ReadInt32(recordPtr, 24);
+            ushort eventId = (ushort)Marshal.ReadInt16(recordPtr, 40);
+            int provTag = 0;
+            if (data1 == DxgiData1 && (eventId == 42 || eventId == 43 || eventId == 44 || eventId == 45 || eventId == 46 || eventId == 54 || eventId == 55 || eventId == 64 || eventId == 65)) {
+                provTag = 1;
+            } else if (data1 == DwmCoreData1 && (eventId == 15 || eventId == 16 || eventId == 45 || eventId == 46 || eventId == 61 || eventId == 62 || eventId == 63 || eventId == 65)) {
+                provTag = 2;
+            } else if (data1 == D3d9Data1 && eventId == 1) {
+                provTag = 3;
+            }
+            if (provTag == 0) return;
+
+            uint pid = (uint)Marshal.ReadInt32(recordPtr, 12);
+            if (pid == 0 || pid == _ownPid) return;
+
+            long evTs = Marshal.ReadInt64(recordPtr, 16);
+            int key = (provTag << 16) | eventId;
+            lock (_lock) {
+                Dictionary<int, EventBatch> evMap;
+                if (!_pidEventFrames.TryGetValue(pid, out evMap)) {
+                    evMap = new Dictionary<int, EventBatch>();
+                    _pidEventFrames[pid] = evMap;
+                }
+                EventBatch b;
+                if (!evMap.TryGetValue(key, out b)) {
+                    b.Count = 1;
+                    b.FirstTs = evTs;
+                    b.LastTs = evTs;
+                } else {
+                    b.Count++;
+                    if (evTs > 0 && (b.FirstTs <= 0 || evTs < b.FirstTs)) b.FirstTs = evTs;
+                    if (evTs > b.LastTs) b.LastTs = evTs;
+                }
+                evMap[key] = b;
+            }
+        } catch {}
+    }
+
+    private static bool OnBufferCallback(IntPtr logfilePtr) {
+        System.Threading.Interlocked.Increment(ref _bufferCallbacks);
+        return _running;
+    }
+
+    public static int ReadDwmTimingFps() {
+        try {
+            DWM_TIMING_INFO ti = new DWM_TIMING_INFO();
+            ti.cbSize = (uint)Marshal.SizeOf(typeof(DWM_TIMING_INFO));
+            if (DwmGetCompositionTimingInfo(IntPtr.Zero, ref ti) != 0) return 0;
+
+            long nowTicks = _sw.ElapsedTicks;
+            ulong curFrame = ti.cFrame;
+            uint curDx = ti.cDXPresent;
+            if (_prevDwmTicks == 0 || curFrame < _prevDwmFrame) {
+                _prevDwmFrame = curFrame;
+                _prevDxPresent = curDx;
+                _prevDwmTicks = nowTicks;
+                return 0;
+            }
+            double dtSec = (double)(nowTicks - _prevDwmTicks) / System.Diagnostics.Stopwatch.Frequency;
+            if (dtSec < 0.25) return 0;
+            ulong dFrames = curFrame - _prevDwmFrame;
+            ulong dDx = (curDx >= _prevDxPresent) ? (ulong)(curDx - _prevDxPresent) : 0UL;
+            ulong best = (dDx > dFrames) ? dDx : dFrames;
+            _prevDwmFrame = curFrame;
+            _prevDxPresent = curDx;
+            _prevDwmTicks = nowTicks;
+            int fps = (int)Math.Round(best / dtSec);
+            return (fps > 0 && fps <= 1000) ? fps : 0;
+        } catch {
+            return 0;
+        }
+    }
+
+    public static string GetDiagSummary() {
+        return string.Format("Running={0} StartRc={1} Done={2} ProcRc={3} BufCB={4} Callbacks={5}", _running, _lastStartRc, _traceThreadDone, _lastProcessRc, System.Threading.Interlocked.Read(ref _bufferCallbacks), System.Threading.Interlocked.Read(ref _totalCallbacks));
+    }
+
+    public static void EnsureStarted() {
+        if (_started) return;
+        lock (_lock) {
+            if (_started) return;
+            _started = true;
+        }
+        try {
+            int totalSize;
+            IntPtr stopProps = AllocTraceProperties(out totalSize);
+            try { ControlTraceW(0, SessionName, stopProps, EVENT_TRACE_CONTROL_STOP); } finally { Marshal.FreeHGlobal(stopProps); }
+
+            IntPtr startProps = AllocTraceProperties(out totalSize);
+            uint rc;
+            try { rc = StartTraceW(out _sessionHandle, SessionName, startProps); } finally { Marshal.FreeHGlobal(startProps); }
+            _lastStartRc = rc;
+            if (rc != 0) return;
+
+            Guid dxgi = DxgiProviderGuid;
+            EnableTraceEx2(_sessionHandle, ref dxgi, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE, KEYWORD_ALL, 0, 0, IntPtr.Zero);
+            Guid d3d9 = D3d9ProviderGuid;
+            EnableTraceEx2(_sessionHandle, ref d3d9, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE, KEYWORD_ALL, 0, 0, IntPtr.Zero);
+            Guid dwmCore = DwmCoreProviderGuid;
+            EnableTraceEx2(_sessionHandle, ref dwmCore, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE, KEYWORD_DWMCORE, 0, 0, IntPtr.Zero);
+
+            _pinnedCallback = new EventRecordCallbackDelegate(OnEventRecord);
+            _pinnedBufCallback = new BufferCallbackDelegate(OnBufferCallback);
+            IntPtr cbPtr = Marshal.GetFunctionPointerForDelegate(_pinnedCallback);
+            IntPtr bufCbPtr = Marshal.GetFunctionPointerForDelegate(_pinnedBufCallback);
+
+            // Buffer nativo exacto para EVENT_TRACE_LOGFILEW (x64 = 448 bytes; evita errores de marshaling con arrays internos nulos)
+            int lfSize = (IntPtr.Size == 8) ? 448 : 424;
+            _logfilePtr = Marshal.AllocHGlobal(lfSize);
+            for (int i = 0; i < lfSize; i++) Marshal.WriteByte(_logfilePtr, i, 0);
+            _loggerNamePtr = Marshal.StringToHGlobalUni(SessionName);
+
+            int modeFlags = unchecked((int)(PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD));
+            if (IntPtr.Size == 8) {
+                Marshal.WriteIntPtr(_logfilePtr, 8, _loggerNamePtr);
+                Marshal.WriteInt32(_logfilePtr, 28, modeFlags);
+                Marshal.WriteIntPtr(_logfilePtr, 400, bufCbPtr);
+                Marshal.WriteIntPtr(_logfilePtr, 424, cbPtr);
+            } else {
+                Marshal.WriteIntPtr(_logfilePtr, 4, _loggerNamePtr);
+                Marshal.WriteInt32(_logfilePtr, 20, modeFlags);
+                Marshal.WriteIntPtr(_logfilePtr, 396, bufCbPtr);
+                Marshal.WriteIntPtr(_logfilePtr, 412, cbPtr);
+            }
+
+            _traceHandle = OpenTraceW(_logfilePtr);
+            if (_traceHandle == INVALID_PROCESSTRACE_HANDLE) {
+                Stop();
+                return;
+            }
+
+            _running = true;
+            _traceThreadDone = false;
+            _lastReadTicks = _sw.ElapsedTicks;
+            _traceThread = new System.Threading.Thread(() => {
+                try {
+                    ulong[] handles = new ulong[] { _traceHandle };
+                    _lastProcessRc = ProcessTrace(handles, 1, IntPtr.Zero, IntPtr.Zero);
+                } catch {} finally {
+                    _traceThreadDone = true;
+                }
+            });
+            _traceThread.IsBackground = true;
+            _traceThread.Name = "CreaIslandEtwFps";
+            _traceThread.Start();
+        } catch {
+            Stop();
+        }
+    }
+
+    public static uint GetForegroundPid() {
+        uint fgPid = 0;
+        try {
+            IntPtr fg = IslandWin32.GetForegroundWindow();
+            if (fg != IntPtr.Zero && fg != IslandWin32.GetShellWindow() && fg != IslandWin32.GetDesktopWindow()) {
+                StringBuilder sb = new StringBuilder(128);
+                IslandWin32.GetClassName(fg, sb, sb.Capacity);
+                if (!_desktopClasses.Contains(sb.ToString())) {
+                    IslandWin32.GetWindowThreadProcessId(fg, out fgPid);
+                }
+            }
+        } catch {}
+        return fgPid;
+    }
+
+    public static Dictionary<uint, int> ReadAllPidFps() {
+        var result = new Dictionary<uint, int>();
+        EnsureStarted();
+        if (!_running) return result;
+
+        long nowTicks = _sw.ElapsedTicks;
+        double dtSec = (double)(nowTicks - _lastReadTicks) / System.Diagnostics.Stopwatch.Frequency;
+        if (dtSec < 0.25) return result;
+        _lastReadTicks = nowTicks;
+
+        Dictionary<uint, Dictionary<int, EventBatch>> snap = null;
+        lock (_lock) {
+            if (_pidEventFrames.Count > 0) {
+                snap = new Dictionary<uint, Dictionary<int, EventBatch>>(_pidEventFrames);
+                _pidEventFrames.Clear();
+            }
+        }
+        if (snap == null) return result;
+
+        double qpcFreq = (double)System.Diagnostics.Stopwatch.Frequency;
+        foreach (var kv in snap) {
+            if (kv.Key == 0 || kv.Key == _ownPid) continue;
+            int bestFps = 0;
+            foreach (EventBatch b in kv.Value.Values) {
+                if (b.Count < 2) continue;
+                int fps = 0;
+                double spanSec = (b.LastTs > b.FirstTs && b.FirstTs > 0) ? ((double)(b.LastTs - b.FirstTs) / qpcFreq) : 0.0;
+                if (spanSec >= 0.15 && spanSec <= 6.0) {
+                    fps = (int)Math.Round((b.Count - 1) / spanSec);
+                } else if (dtSec >= 0.25 && dtSec <= 6.0) {
+                    fps = (int)Math.Round(b.Count / dtSec);
+                }
+                if (fps > bestFps && fps <= 1000) {
+                    bestFps = fps;
+                }
+            }
+            if (bestFps > 0) {
+                result[kv.Key] = bestFps;
+            }
+        }
+        return result;
+    }
+
+    public static int ReadForegroundFps() {
+        var all = ReadAllPidFps();
+        uint fgPid = GetForegroundPid();
+        int fps;
+        if (fgPid != 0 && all.TryGetValue(fgPid, out fps)) return fps;
+        return 0;
+    }
+
+    public static void Stop() {
+        _running = false;
+        try {
+            if (_traceHandle != INVALID_PROCESSTRACE_HANDLE) {
+                CloseTrace(_traceHandle);
+                _traceHandle = INVALID_PROCESSTRACE_HANDLE;
+            }
+        } catch {}
+        try {
+            int totalSize;
+            IntPtr stopProps = AllocTraceProperties(out totalSize);
+            try { ControlTraceW(_sessionHandle, SessionName, stopProps, EVENT_TRACE_CONTROL_STOP); } finally { Marshal.FreeHGlobal(stopProps); }
+            _sessionHandle = 0;
+        } catch {}
+        try { if (_logfilePtr != IntPtr.Zero) { Marshal.FreeHGlobal(_logfilePtr); _logfilePtr = IntPtr.Zero; } } catch {}
+        try { if (_loggerNamePtr != IntPtr.Zero) { Marshal.FreeHGlobal(_loggerNamePtr); _loggerNamePtr = IntPtr.Zero; } } catch {}
     }
 }
 
@@ -1561,6 +2160,7 @@ $script:HwPollScript = {
                             $comp = New-Object LibreHardwareMonitor.Hardware.Computer
                             $comp.IsCpuEnabled = $true
                             $comp.IsMotherboardEnabled = $true
+                            $comp.IsGpuEnabled = $true
                             $comp.Open()
                             $script:LhmComputer = $comp
                         }
@@ -1692,31 +2292,137 @@ $script:HwPollScript = {
         }
     } catch {}
 
-    # GPU % y Temperatura via AMD ADL (atiadlxx.dll)
-    $gpuTempC = $null
-    $gpuPct   = $null
+    # Temperatura de CPU universal (cadena de 3 niveles; inicializa $script:LhmComputer si esta disponible)
+    $cpuTempC = Get-CpuTemperature -BaseDir $ScriptDir
+
+    # GPU % y Temperatura:
+    #   1) Prioridad GPU %: PerformanceCounter persistentes ('GPU Engine' -> 'Utilization Percentage')
+    #      filtrando solo motores reales de carga (3D, VideoDecode, VideoEncode, Compute; sin Copy),
+    #      sumando por tipo de motor y tomando el maximo (identico al Administrador de tareas).
+    #   2) Respaldo GPU %: LibreHardwareMonitorLib priorizando 'D3D 3D' (y evitando saltos binarios 0<->100 de 'GPU Core').
+    #   3) Ultimo respaldo GPU % y temperatura: AMD ADL (atiadlxx.dll) + WMI.
+    #   4) Suavizado exponencial (EMA alpha=0.35) + historial corto de 3 lecturas ($script:GpuHistory).
+    $gpuTempC  = $null
+    $rawGpuPct = $null
+    $gpuPct    = $null
+    $adlPct    = $null
     try {
         $adl = [AmdAdlReader]::ReadGpuMetrics()
         if ($adl -and $adl.Length -ge 2) {
             if ($adl[0] -gt 0 -and $adl[0] -lt 130) { $gpuTempC = [int]$adl[0] }
-            if ($adl[1] -ge 0 -and $adl[1] -le 100) { $gpuPct   = [int]$adl[1] }
+            if ($adl[1] -ge 0 -and $adl[1] -le 100) { $adlPct   = [int]$adl[1] }
         }
     } catch {}
 
-    # Fallback de GPU % via Windows GPU Engine PerformanceCounter si ADL no reporto uso
-    if ($null -eq $gpuPct) {
+    # Nivel 1 GPU %: Lectura persistente por categoria ('GPU Engine' -> 'Utilization Percentage')
+    # usando ReadCategory() + CounterSample.Calculate() (~25ms por ciclo, excluyendo engtype_Copy)
+    if ($null -eq $script:GpuEngineCategory) {
+        try { $script:GpuEngineCategory = New-Object System.Diagnostics.PerformanceCounterCategory('GPU Engine') } catch {}
+    }
+    if ($null -ne $script:GpuEngineCategory) {
         try {
-            $gpuSamples = (Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage' -ErrorAction Stop).CounterSamples
-            if ($gpuSamples) {
-                $sum = 0.0
-                foreach ($s in $gpuSamples) { $sum += [double]$s.CookedValue }
-                $gpuPct = [int][Math]::Max(0, [Math]::Min(100, [Math]::Round($sum)))
+            $currCol = $script:GpuEngineCategory.ReadCategory()['Utilization Percentage']
+            if ($null -ne $currCol) {
+                $nextSamples = @{}
+                $engineTotals = @{}
+                foreach ($inst in $currCol.Keys) {
+                    if ($inst -match '(?i)engtype_(3D|VideoDecode|VideoEncode|Compute)(?:$|[^a-z])') {
+                        $engKey = $matches[1].ToLowerInvariant()
+                        $currSample = $currCol[$inst].Sample
+                        $nextSamples[$inst] = $currSample
+                        if ($null -ne $script:PrevGpuSamples -and $script:PrevGpuSamples.ContainsKey($inst)) {
+                            $v = [double][System.Diagnostics.CounterSample]::Calculate($script:PrevGpuSamples[$inst], $currSample)
+                            if ($v -lt 0.0) { $v = 0.0 }
+                            if (-not $engineTotals.ContainsKey($engKey)) { $engineTotals[$engKey] = 0.0 }
+                            $engineTotals[$engKey] += $v
+                        }
+                    }
+                }
+                $script:PrevGpuSamples = $nextSamples
+                if ($engineTotals.Count -gt 0) {
+                    $maxEng = 0.0
+                    foreach ($val in $engineTotals.Values) {
+                        if ($val -gt $maxEng) { $maxEng = $val }
+                    }
+                    $rawGpuPct = [Math]::Max(0.0, [Math]::Min(100.0, $maxEng))
+                }
             }
         } catch {}
     }
 
-    # Temperatura de CPU universal (cadena de 3 niveles sin errores) y respaldo GPU WMI
-    $cpuTempC = Get-CpuTemperature -BaseDir $ScriptDir
+    # Nivel 2 GPU % (y temp respaldo): LibreHardwareMonitorLib (prioriza D3D 3D/Video/Compute; filtra saltos binarios de GPU Core)
+    if ($null -ne $script:LhmComputer) {
+        try {
+            $lhmGpuCore = $null
+            $lhmD3dMax  = $null
+            foreach ($hw in $script:LhmComputer.Hardware) {
+                $ht = $hw.HardwareType.ToString()
+                if ($ht -notmatch '^Gpu') { continue }
+                $hw.Update()
+                $gpuSensors = @()
+                if ($hw.Sensors) { $gpuSensors += $hw.Sensors }
+                if ($hw.SubHardware) {
+                    foreach ($sub in $hw.SubHardware) {
+                        try { $sub.Update() } catch {}
+                        if ($sub.Sensors) { $gpuSensors += $sub.Sensors }
+                    }
+                }
+                foreach ($s in $gpuSensors) {
+                    if ($null -eq $s.Value) { continue }
+                    $st = $s.SensorType.ToString()
+                    $sn = [string]$s.Name
+                    $v  = [double]$s.Value
+                    if ($st -eq 'Load' -and $v -ge 0 -and $v -le 100) {
+                        if ($sn -match '(?i)^d3d\s+(3d|video\s*decode|video\s*encode|compute)$') {
+                            if ($null -eq $lhmD3dMax -or $v -gt $lhmD3dMax) { $lhmD3dMax = $v }
+                        } elseif ($sn -match '(?i)^gpu core$' -and $null -eq $lhmGpuCore) {
+                            $lhmGpuCore = $v
+                        }
+                    } elseif ($st -eq 'Temperature' -and $null -eq $gpuTempC -and $v -gt 10 -and $v -lt 125) {
+                        if ($sn -match '(?i)gpu core|gpu temp|\bgpu\b') {
+                            $gpuTempC = [int][Math]::Round($v)
+                        }
+                    }
+                }
+            }
+            if ($null -eq $rawGpuPct) {
+                if ($null -ne $lhmD3dMax) {
+                    $rawGpuPct = $lhmD3dMax
+                } elseif ($null -ne $lhmGpuCore) {
+                    $prevRef = if ($null -ne $script:GpuEma) { [double]$script:GpuEma } else { $lhmGpuCore }
+                    $isBinarySpike = (($lhmGpuCore -ge 99.0 -and $prevRef -le 15.0) -or ($lhmGpuCore -le 1.0 -and $prevRef -ge 85.0))
+                    if (-not $isBinarySpike) { $rawGpuPct = $lhmGpuCore }
+                }
+            }
+        } catch {}
+    }
+
+    # Nivel 3 GPU %: respaldo AMD ADL si los niveles anteriores no devolvieron lectura
+    if ($null -eq $rawGpuPct -and $null -ne $adlPct) {
+        $rawGpuPct = [double]$adlPct
+    }
+
+    # Suavizado (historial de 3 lecturas + EMA alpha=0.35) para amortiguar picos de un solo tick
+    if ($null -ne $rawGpuPct) {
+        if ($null -eq $script:GpuHistory) { $script:GpuHistory = New-Object 'System.Collections.Generic.List[double]' }
+        $script:GpuHistory.Add([double]$rawGpuPct)
+        while ($script:GpuHistory.Count -gt 3) { $script:GpuHistory.RemoveAt(0) }
+
+        $sumHist = 0.0
+        foreach ($hVal in $script:GpuHistory) { $sumHist += $hVal }
+        $avg3 = $sumHist / $script:GpuHistory.Count
+
+        if ($null -eq $script:GpuEma) {
+            $script:GpuEma = $avg3
+        } else {
+            $script:GpuEma = (0.35 * $avg3) + (0.65 * [double]$script:GpuEma)
+        }
+        $gpuPct = [int][Math]::Max(0, [Math]::Min(100, [Math]::Round($script:GpuEma)))
+    } elseif ($null -ne $script:GpuEma) {
+        $gpuPct = [int][Math]::Max(0, [Math]::Min(100, [Math]::Round($script:GpuEma)))
+    }
+
+    # Respaldo temperatura GPU via WMI si sigue nula
     if ($null -eq $gpuTempC) {
         foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor', 'root\HWiNFO')) {
             if ($null -ne $gpuTempC) { break }
@@ -1759,6 +2465,211 @@ $script:HwPollScript = {
         }
     } catch {}
 
+    # Deteccion inteligente de juegos activos (Game Bar + rutas de bibliotecas + nombres protegidos por anticheat + render DXGI/D3D9 > 15 FPS, 100% pasiva)
+    function Get-ActiveGameProcess {
+        param($PidFpsDict)
+        $nowUtc = [DateTime]::UtcNow
+
+        # a) Cachear rutas y nombres de juegos registrados por Windows Game Bar cada 60s
+        if ($null -eq $script:GameBarPaths -or ($nowUtc - $script:GameBarLastSync).TotalSeconds -ge 60.0) {
+            $script:GameBarLastSync = $nowUtc
+            $pathSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            $nameSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            try {
+                $regRoot = 'HKCU:\System\GameConfigStore\Children'
+                if (Test-Path $regRoot) {
+                    Get-ChildItem -Path $regRoot -ErrorAction SilentlyContinue | ForEach-Object {
+                        try {
+                            $p = (Get-ItemProperty -Path $_.PSPath -Name 'MatchedExeFullPath' -ErrorAction SilentlyContinue).MatchedExeFullPath
+                            if (-not [string]::IsNullOrWhiteSpace($p)) {
+                                $pt = $p.Trim()
+                                [void]$pathSet.Add($pt)
+                                $bn = [System.IO.Path]::GetFileNameWithoutExtension($pt).ToLowerInvariant()
+                                if (-not [string]::IsNullOrWhiteSpace($bn)) { [void]$nameSet.Add($bn) }
+                            }
+                        } catch {}
+                    }
+                }
+            } catch {}
+            $script:GameBarPaths = $pathSet
+            $script:GameBarNames = $nameSet
+        }
+
+        # b) Cachear tabla de procesos activos via WMI (sin abrir handles invasivos sobre anticheat) cada 4s
+        if ($null -eq $script:ProcPathMap -or ($nowUtc - $script:ProcMapLastSync).TotalSeconds -ge 4.0) {
+            $script:ProcMapLastSync = $nowUtc
+            $map = @{}
+            try {
+                Get-CimInstance -ClassName Win32_Process -Property ProcessId, Name, ExecutablePath -ErrorAction SilentlyContinue | ForEach-Object {
+                    $pidKey = [uint32]$_.ProcessId
+                    $exeName = if ($_.Name) { [System.IO.Path]::GetFileNameWithoutExtension([string]$_.Name).ToLowerInvariant() } else { '' }
+                    $exePath = if ($_.ExecutablePath) { [string]$_.ExecutablePath } else { '' }
+                    $map[$pidKey] = @{ Name = $exeName; Path = $exePath }
+                }
+            } catch {}
+            $script:ProcPathMap = $map
+        }
+
+        $excludedExact = @(
+            'brave', 'chrome', 'msedge', 'firefox', 'opera', 'discord', 'obs64',
+            'explorer', 'dwm', 'csrss', 'powershell', 'pwsh', 'upc',
+            'gamebar', 'gamebarftserver', 'exitlag'
+        )
+        $excludedPatterns = @(
+            '*leagueclient*', '*riotclient*', '*riot*', '*steam*', '*epicgames*',
+            '*battlenet*', '*battle.net*', '*eaapp*', '*eadesktop*', '*ubisoft*',
+            '*gog*', '*xbox*', '*blitz*', '*overwolf*', '*porofessor*',
+            '*mobalytics*', '*webhelper*', '*webview*', '*cef*',
+            '*crashhandler*', '*antigravity*', '*spotify*', '*electron*',
+            'nvidia*', 'amd*', '*exitlag*', '*gamebar*'
+        )
+        $knownGames = @(
+            'league of legends', 'valorant-win64-shipping', 'wow', 'wowclassic', 'wowt',
+            'cs2', 'dota2', 'fortniteclient-win64-shipping', 'r5apex', 'overwatch', 'genshinimpact'
+        )
+        $libPattern = '(?i)\\(SteamApps\\common|Riot Games\\League of Legends\\Game|Epic Games|XboxGames|World of Warcraft|MuOnline)\\'
+
+        function Test-IsExcludedProc {
+            param([string]$ProcName, [string]$ProcPath = '')
+            if (-not [string]::IsNullOrWhiteSpace($ProcName) -and ($knownGames -contains $ProcName)) { return $false }
+            if (-not [string]::IsNullOrWhiteSpace($ProcPath)) {
+                if ($ProcPath -match '(?i)^[A-Z]:\\Windows\\' -or $ProcPath -match '(?i)\\AppData\\Local\\Programs\\') {
+                    return $true
+                }
+            }
+            if ([string]::IsNullOrWhiteSpace($ProcName)) { return $true }
+            if ($excludedExact -contains $ProcName) { return $true }
+            foreach ($pat in $excludedPatterns) {
+                if ($ProcName -like $pat) { return $true }
+            }
+            return $false
+        }
+
+        $fgPid = [uint32]0
+        try { $fgPid = [EtwFpsMonitor]::GetForegroundPid() } catch {}
+
+        $bestPid = [uint32]0
+        $bestFps = 0
+        $fgGameFps = 0
+        $dwmFps = 0
+
+        if ($null -ne $PidFpsDict -and $PidFpsDict.Count -gt 0) {
+            foreach ($kv in $PidFpsDict.GetEnumerator()) {
+                $procId = [uint32]$kv.Key
+                $pFps = [int]$kv.Value
+                if ($pFps -le 0) { continue }
+
+                $info = if ($script:ProcPathMap.ContainsKey($procId)) { $script:ProcPathMap[$procId] } else { $null }
+                $pName = if ($info) { $info.Name } else { '' }
+                $pPath = if ($info) { $info.Path } else { '' }
+
+                if ($pName -eq 'dwm') {
+                    if ($pFps -gt $dwmFps) { $dwmFps = $pFps }
+                    continue
+                }
+                if (Test-IsExcludedProc -ProcName $pName -ProcPath $pPath) { continue }
+
+                $isKnownMatchExe = ($knownGames -contains $pName)
+                $isRegisteredGame = ($pPath -and ($script:GameBarPaths.Contains($pPath) -or ($pPath -match $libPattern))) -or
+                                    ($pName -and $script:GameBarNames.Contains($pName))
+                $isGame = $isKnownMatchExe -or ($isRegisteredGame -and [IslandWin32]::HasNonMinimizedWindow($procId))
+
+                if ($isGame) {
+                    if ($procId -eq $fgPid) {
+                        $fgGameFps = $pFps
+                    }
+                    if ($pFps -gt $bestFps) {
+                        $bestFps = $pFps
+                        $bestPid = $procId
+                    }
+                }
+            }
+        }
+
+        if ($fgGameFps -gt 0) {
+            return [PSCustomObject]@{ Pid = $fgPid; Fps = $fgGameFps; Source = 'Direct-FG' }
+        }
+        if ($bestFps -gt 0) {
+            return [PSCustomObject]@{ Pid = $bestPid; Fps = $bestFps; Source = 'Direct-BG' }
+        }
+
+        # Fallback estrictamente validado: solo si hay un juego real con ventana visible sin minimizar (!IsIconic) y DwmTiming > 0
+        # (nunca usa DwmEtw generico ni procesos zombi sin ventana como League of Legends.exe en segundo plano)
+        $dwmTimingFps = 0
+        try { $dwmTimingFps = [EtwFpsMonitor]::ReadDwmTimingFps() } catch {}
+        $script:LastDwmEtwFps    = $dwmFps
+        $script:LastDwmTimingFps = $dwmTimingFps
+
+        if ($dwmTimingFps -gt 0 -and $null -ne $script:ProcPathMap) {
+            foreach ($entry in $script:ProcPathMap.GetEnumerator()) {
+                $gPid  = [uint32]$entry.Key
+                $gName = $entry.Value.Name
+                $gPath = $entry.Value.Path
+                if (Test-IsExcludedProc -ProcName $gName -ProcPath $gPath) { continue }
+                $isRealGame = ($gPath -and ($script:GameBarPaths.Contains($gPath) -or ($gPath -match $libPattern))) -or
+                              ($gName -and ($script:GameBarNames.Contains($gName) -or ($knownGames -contains $gName)))
+                if ($isRealGame -and [IslandWin32]::HasNonMinimizedWindow($gPid)) {
+                    return [PSCustomObject]@{ Pid = $gPid; Fps = $dwmTimingFps; Source = 'DWM-Timing' }
+                }
+            }
+        }
+        return $null
+    }
+
+    # Contador de FPS pasivo y seguro via ETW nativo (timestamps QPC/Stopwatch) + suavizado EMA (0.35 nuevo + 0.65 anterior)
+    $fps = $null
+    $fpsErr = ''
+    try {
+        $pidFpsMap = [EtwFpsMonitor]::ReadAllPidFps()
+        $activeGame = Get-ActiveGameProcess -PidFpsDict $pidFpsMap
+        if ($null -ne $activeGame -and $activeGame.Fps -gt 0) {
+            $script:FpsMissCount = 0
+            if ($script:FpsActivePid -ne [uint32]$activeGame.Pid) {
+                $script:FpsActivePid   = [uint32]$activeGame.Pid
+                $script:FpsEma         = $null
+                $script:FpsOutlierSkip = 0
+            }
+            $rawFps = [double]$activeGame.Fps
+            if ($null -eq $script:FpsEma -or [double]$script:FpsEma -le 0.0) {
+                $script:FpsEma = $rawFps
+                $script:FpsOutlierSkip = 0
+            } else {
+                $emaCur = [double]$script:FpsEma
+                $isOutlier = ($emaCur -ge 15.0) -and (($rawFps -lt ($emaCur * 0.35)) -or ($rawFps -gt ($emaCur * 2.2)))
+                if ($isOutlier -and $script:FpsOutlierSkip -lt 1) {
+                    $script:FpsOutlierSkip++
+                } else {
+                    $script:FpsOutlierSkip = 0
+                    $script:FpsEma = (0.35 * $rawFps) + (0.65 * $emaCur)
+                }
+            }
+            $fps = [int][Math]::Max(1, [Math]::Min(1000, [Math]::Round([double]$script:FpsEma)))
+        } else {
+            # Sin juego activo: reiniciar EMA de inmediato para ocultar CompactFpsGroup al instante
+            $script:FpsEma         = 0.0
+            $script:FpsActivePid   = [uint32]0
+            $script:FpsMissCount   = 0
+            $script:FpsOutlierSkip = 0
+        }
+        if ($null -eq $script:FpsPollCount) { $script:FpsPollCount = 0 }
+        $script:FpsPollCount++
+        if (-not $script:FpsDiagLogged -and ($script:FpsPollCount -ge 3 -or $null -ne $fps)) {
+            $script:FpsDiagLogged = $true
+            $etwDiag = [EtwFpsMonitor]::GetDiagSummary()
+            $rawCount = if ($pidFpsMap) { $pidFpsMap.Count } else { 0 }
+            $agTxt = if ($activeGame) { "Pid=$($activeGame.Pid) Fps=$($activeGame.Fps) Src=$($activeGame.Source)" } else { 'none' }
+            if (-not [string]::IsNullOrWhiteSpace($StartupLogPath)) {
+                "$(Get-Date -Format 'HH:mm:ss.fff') FpsDiag: $etwDiag RawPids=$rawCount DwmEtw=$($script:LastDwmEtwFps) DwmTiming=$($script:LastDwmTimingFps) ActiveGame=[$agTxt] Result=$fps" | Out-File -FilePath $StartupLogPath -Encoding UTF8 -Append
+            }
+        }
+    } catch {
+        $fpsErr = $_.Exception.Message
+        if (-not $script:FpsDiagLogged -and -not [string]::IsNullOrWhiteSpace($StartupLogPath)) {
+            $script:FpsDiagLogged = $true
+            "$(Get-Date -Format 'HH:mm:ss.fff') FpsDiag: Err='$fpsErr'" | Out-File -FilePath $StartupLogPath -Encoding UTF8 -Append
+        }
+    }
+
     return [PSCustomObject]@{
         CpuPct     = $cpuPct
         RamPct     = $ramPct
@@ -1767,6 +2678,7 @@ $script:HwPollScript = {
         GpuPct     = $gpuPct
         CpuTempC   = $cpuTempC
         GpuTempC   = $gpuTempC
+        Fps        = $fps
         NetDownBps = $netDownBps
         NetUpBps   = $netUpBps
     }
@@ -1784,6 +2696,7 @@ $script:HwState = [PSCustomObject]@{
     GpuPct     = $null
     CpuTempC   = $null
     GpuTempC   = $null
+    Fps        = $null
     NetDownBps = $null
     NetUpBps   = $null
 }
@@ -2011,6 +2924,15 @@ $expandedHeight  = 238.0
                 CornerRadius="17"
                 RenderTransformOrigin="0.5,0.0"
                 ClipToBounds="True">
+            <Border.ContextMenu>
+                <ContextMenu x:Name="IslandContextMenu" Background="#181A20" Foreground="#F8FAFC" BorderBrush="#2AFFFFFF" BorderThickness="1">
+                    <MenuItem x:Name="CtxAlwaysVisible" Header="Siempre visible (Fijo): Desactivado" IsCheckable="True" IsChecked="False"/>
+                    <Separator/>
+                    <MenuItem x:Name="CtxCenter" Header="Centrar arriba"/>
+                    <MenuItem x:Name="CtxHide" Header="Ocultar CreaIsland"/>
+                    <MenuItem x:Name="CtxExit" Header="Salir"/>
+                </ContextMenu>
+            </Border.ContextMenu>
             <Border.RenderTransform>
                 <ScaleTransform x:Name="PillScale" ScaleX="1" ScaleY="1"/>
             </Border.RenderTransform>
@@ -2086,6 +3008,10 @@ $expandedHeight  = 238.0
                             <TextBlock x:Name="CompactRamPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                             <TextBlock Text="  GPU " Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center"/>
                             <TextBlock x:Name="CompactGpuPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
+                            <StackPanel x:Name="CompactFpsGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                                <TextBlock Text="  " FontSize="9" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CompactFpsVal" Text="0 FPS" Foreground="#34D399" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 
@@ -2321,6 +3247,10 @@ $rootGrid         = $window.FindName('RootGrid')
 $rootScale        = $window.FindName('RootScale')
 $pillBorder       = $window.FindName('PillBorder')
 $pillScale        = $window.FindName('PillScale')
+$ctxAlwaysVisible = $pillBorder.ContextMenu.Items | Where-Object { $_ -is [System.Windows.Controls.MenuItem] -and $_.Name -eq 'CtxAlwaysVisible' } | Select-Object -First 1
+$ctxCenter        = $pillBorder.ContextMenu.Items | Where-Object { $_ -is [System.Windows.Controls.MenuItem] -and $_.Name -eq 'CtxCenter' } | Select-Object -First 1
+$ctxHide          = $pillBorder.ContextMenu.Items | Where-Object { $_ -is [System.Windows.Controls.MenuItem] -and $_.Name -eq 'CtxHide' } | Select-Object -First 1
+$ctxExit          = $pillBorder.ContextMenu.Items | Where-Object { $_ -is [System.Windows.Controls.MenuItem] -and $_.Name -eq 'CtxExit' } | Select-Object -First 1
 $compactMediaSec  = $window.FindName('CompactMediaSection')
 $compactMediaSc   = $window.FindName('CompactMediaScale')
 $compactVolOver   = $window.FindName('CompactVolOverlay')
@@ -2346,6 +3276,8 @@ $btnLoop          = $window.FindName('BtnLoop')
 $compactCpuPct    = $window.FindName('CompactCpuPct')
 $compactRamPct    = $window.FindName('CompactRamPct')
 $compactGpuPct    = $window.FindName('CompactGpuPct')
+$compactFpsGroup  = $window.FindName('CompactFpsGroup')
+$compactFpsVal    = $window.FindName('CompactFpsVal')
 $compactAiPill    = $window.FindName('CompactAiPill')
 $compactGemGroup  = $window.FindName('CompactGemGroup')
 $compactGemPct    = $window.FindName('CompactGeminiPct')
@@ -2825,6 +3757,7 @@ $script:UserDragged = $false
 $script:OwnHwnd = [IntPtr]::Zero
 $script:IsExpanded = $false
 $script:IsAutoHidden = $false
+$script:HoverRevealed = $false
 $script:UserHidden = $false
 $script:RestTopDip = 8.0
 $script:HideTopDip = -24.0
@@ -2860,6 +3793,17 @@ $window.Add_SizeChanged({
     }
 })
 
+$window.Add_SourceInitialized({
+    try {
+        $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($window)).Handle
+        if ($hwnd -ne [IntPtr]::Zero) {
+            $script:OwnHwnd = $hwnd
+            [void][IslandWin32]::HideFromAltTab($hwnd)
+            [void][IslandWin32]::DisableDwmWindowChrome($hwnd)
+        }
+    } catch {}
+})
+
 $ensureVisible = {
     Write-Trace '5:EnsureVisible'
     Set-IslandTopCenter
@@ -2868,6 +3812,7 @@ $ensureVisible = {
         $script:OwnHwnd = $hwnd
         Write-Trace "6:Hwnd=$hwnd Left=$($window.Left) Top=$($window.Top) W=$($window.ActualWidth)"
         if ($hwnd -ne [IntPtr]::Zero) {
+            [void][IslandWin32]::HideFromAltTab($hwnd)
             [void][IslandWin32]::DisableDwmWindowChrome($hwnd)
             [void][IslandWin32]::ShowWindow($hwnd, [IslandWin32]::SW_SHOWNA)
         }
@@ -3035,17 +3980,31 @@ function Set-IslandAutoHidden {
     }
 }
 
+function Ensure-IslandTopMostVisible {
+    if ($window.Visibility -ne [System.Windows.Visibility]::Visible) {
+        $window.Visibility = [System.Windows.Visibility]::Visible
+    }
+    $wasHidden = $script:IsAutoHidden
+    Set-IslandAutoHidden -Hide $false
+    $window.Topmost = $true
+    if (-not $wasHidden -and $window.Opacity -lt 0.99) {
+        $window.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
+        $window.Opacity = 1.0
+    }
+    [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
+}
+
 $autoHideTimer = New-Object System.Windows.Threading.DispatcherTimer
 $autoHideTimer.Interval = [TimeSpan]::FromMilliseconds(80)
 $autoHideTimer.Add_Tick({
-    if ($script:UserHidden -or $window.Visibility -ne [System.Windows.Visibility]::Visible) { return }
+    # Condicion A: ocultado manual por el usuario desde el menu
+    if ($script:UserHidden) { return }
     if ($script:OwnHwnd -eq [IntPtr]::Zero) {
         try { $script:OwnHwnd = (New-Object System.Windows.Interop.WindowInteropHelper($window)).Handle } catch {}
     }
     if ($script:OwnHwnd -eq [IntPtr]::Zero) { return }
 
     try {
-        $mon = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
         $dpi = Get-DpiScale
         $scaleX = $dpi[0]; $scaleY = $dpi[1]
 
@@ -3060,12 +4019,63 @@ $autoHideTimer.Add_Tick({
         $iRight = [int][Math]::Ceiling(($pillRightDip * $scaleX) + 6)
         $iBot   = [int][Math]::Ceiling(($pillBotDip * $scaleY) + 6)
 
+        $centerPt = New-Object System.Drawing.Point([int](($iLeft + $iRight) / 2), [int][Math]::Max(0, $iTop + 10))
+        $mon = [System.Windows.Forms.Screen]::FromPoint($centerPt).Bounds
+
+        # Condicion B: pantalla completa real (100% del monitor, bloquea hover)
+        $isFullscreen = [IslandWin32]::IsForegroundFullscreen(
+            $script:OwnHwnd,
+            $mon.Left, $mon.Top, $mon.Right, $mon.Bottom
+        )
+        if ($isFullscreen) {
+            $script:HoverRevealed = $false
+            Set-IslandAutoHidden -Hide $true
+            return
+        }
+
+        # Si AlwaysVisible esta activado: nunca se oculta (excepto Condicion A y B)
+        if ($script:AlwaysVisible) {
+            $script:HoverRevealed = $false
+            Ensure-IslandTopMostVisible
+            return
+        }
+
+        # Condicion C: ocultado inteligente solo si la ventana activa invade Y < 44px en el ancho centrado
         $shouldHide = [IslandWin32]::ShouldAutoHide(
             $script:OwnHwnd,
             $mon.Left, $mon.Top, $mon.Right, $mon.Bottom,
             $iLeft, $iTop, $iRight, $iBot
         )
-        Set-IslandAutoHidden -Hide $shouldHide
+
+        if ($shouldHide) {
+            $pt = [IslandWin32]::GetCursorPosition()
+            $cx = $pt[0]; $cy = $pt[1]
+            $stripLeft  = $iLeft - 12
+            $stripRight = $iRight + 12
+            $inTopStrip = ($cx -ge $stripLeft -and $cx -le $stripRight -and $cy -ge $mon.Top -and $cy -le ($mon.Top + 12))
+
+            if ($script:IsAutoHidden) {
+                if ($inTopStrip) {
+                    $script:HoverRevealed = $true
+                    Ensure-IslandTopMostVisible
+                }
+            } elseif ($script:HoverRevealed) {
+                $curHeightDip = if ($script:IsExpanded) { $script:CurrentExpandedHeight } else { $collapsedHeight }
+                $curBotPx = [int][Math]::Ceiling((($script:RestTopDip + ($curHeightDip * $script:UiScale)) * $scaleY) + 12)
+                $inIslandArea = ($cx -ge $stripLeft -and $cx -le $stripRight -and $cy -ge $mon.Top -and $cy -le $curBotPx)
+                if (-not $inIslandArea -and -not $pillBorder.IsMouseOver) {
+                    $script:HoverRevealed = $false
+                    Set-IslandAutoHidden -Hide $true
+                } else {
+                    Ensure-IslandTopMostVisible
+                }
+            } else {
+                Set-IslandAutoHidden -Hide $true
+            }
+        } else {
+            $script:HoverRevealed = $false
+            Ensure-IslandTopMostVisible
+        }
     } catch {}
 })
 
@@ -3088,8 +4098,8 @@ $miNext         = New-Object System.Windows.Forms.ToolStripMenuItem('Siguiente')
 $miPrev         = New-Object System.Windows.Forms.ToolStripMenuItem('Anterior')
 $miSep2         = New-Object System.Windows.Forms.ToolStripSeparator
 $miToggleIsland = New-Object System.Windows.Forms.ToolStripMenuItem('Ocultar CreaIsland')
-$miTopMost      = New-Object System.Windows.Forms.ToolStripMenuItem('Siempre visible (TopMost)')
-$miTopMost.Checked = $true
+$miTopMost      = New-Object System.Windows.Forms.ToolStripMenuItem('Siempre visible (Fijo): Desactivado')
+$miTopMost.Checked = $script:AlwaysVisible
 $miSizeMenu     = New-Object System.Windows.Forms.ToolStripMenuItem('Tama' + [char]0x00F1 + 'o de la isla')
 $miSizeCompact  = New-Object System.Windows.Forms.ToolStripMenuItem('Compacto (85%)')
 $miSizeNormal   = New-Object System.Windows.Forms.ToolStripMenuItem('Normal (100%)')
@@ -3460,6 +4470,13 @@ $updateHwUI = {
     $compactRamPct.Text = $ramStr
     $compactGpuPct.Text = $gpuStr
 
+    if ($null -ne $hw.Fps -and $hw.Fps -gt 0) {
+        $compactFpsVal.Text         = "$($hw.Fps) FPS"
+        $compactFpsGroup.Visibility = [System.Windows.Visibility]::Visible
+    } else {
+        $compactFpsGroup.Visibility = [System.Windows.Visibility]::Collapsed
+    }
+
     $downArrow = [char]0x2193
     $upArrow   = [char]0x2191
     $downTxt = if ($null -ne $hw.NetDownBps) {
@@ -3478,6 +4495,7 @@ $updateHwUI = {
     } else { '0 KB/s' }
 
     $headerParts = @()
+    if ($null -ne $hw.Fps -and $hw.Fps -gt 0) { $headerParts += "$($hw.Fps) FPS" }
     if ($null -ne $hw.CpuTempC) { $headerParts += "CPU $($hw.CpuTempC)${deg}C" }
     if ($null -ne $hw.GpuTempC) { $headerParts += "GPU $($hw.GpuTempC)${deg}C" }
     $headerParts += "$downArrow $downTxt $upArrow $upTxt"
@@ -3655,10 +4673,51 @@ $tray.Add_MouseClick({
     }
 })
 
+function Set-AlwaysVisibleMode {
+    param(
+        [bool]$Enabled,
+        [bool]$Persist = $true
+    )
+    $script:AlwaysVisible = $Enabled
+    $label = if ($Enabled) { "$([char]0x2713) Siempre visible (Fijo): Activado" } else { 'Siempre visible (Fijo): Desactivado' }
+    $miTopMost.Text = $label
+    $miTopMost.Checked = $Enabled
+    if ($null -ne $ctxAlwaysVisible) {
+        $ctxAlwaysVisible.Header = $label
+        $ctxAlwaysVisible.IsChecked = $Enabled
+    }
+    if ($Enabled) {
+        $window.Topmost = $true
+        if (-not $script:UserHidden) {
+            Set-IslandAutoHidden -Hide $false
+            if ($script:OwnHwnd -ne [IntPtr]::Zero) {
+                [void][IslandWin32]::AssertTopMost($script:OwnHwnd)
+            }
+        }
+    }
+    if ($Persist) {
+        Save-IslandConfig -Scale $script:UiScale -AlwaysVisible $Enabled
+    }
+}
+Set-AlwaysVisibleMode -Enabled $script:AlwaysVisible -Persist $false
+
 $miTopMost.Add_Click({
-    $window.Topmost = -not $window.Topmost
-    $miTopMost.Checked = $window.Topmost
+    Set-AlwaysVisibleMode -Enabled (-not $script:AlwaysVisible) -Persist $true
 })
+if ($null -ne $ctxAlwaysVisible) {
+    $ctxAlwaysVisible.Add_Click({
+        Set-AlwaysVisibleMode -Enabled ([bool]$ctxAlwaysVisible.IsChecked) -Persist $true
+    })
+}
+if ($null -ne $ctxCenter) {
+    $ctxCenter.Add_Click({ $script:UserDragged = $false; Set-IslandTopCenter })
+}
+if ($null -ne $ctxHide) {
+    $ctxHide.Add_Click($toggleIslandVisibility)
+}
+if ($null -ne $ctxExit) {
+    $ctxExit.Add_Click({ $miExit.PerformClick() })
+}
 $miCenter.Add_Click({ $script:UserDragged = $false; Set-IslandTopCenter })
 $miRefreshAi.Add_Click({ Start-AiQuotaRefresh })
 
@@ -3738,6 +4797,7 @@ $window.Add_Closed({
     if ($script:AiJobPs) { try { $script:AiJobPs.Dispose() } catch {} }
     if ($script:AiRunspace) { try { $script:AiRunspace.Close(); $script:AiRunspace.Dispose() } catch {} }
     try { [AmdAdlReader]::Shutdown() } catch {}
+    try { [EtwFpsMonitor]::Stop() } catch {}
     if ($mutex) { try { $mutex.ReleaseMutex(); $mutex.Dispose() } catch {} }
 })
 

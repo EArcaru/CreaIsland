@@ -19,6 +19,7 @@ ping 127.0.0.1 -n 2 >nul
 
 schtasks /Delete /TN "%TASK_NAME%" /F >nul 2>&1
 if exist "%LNK%" del /F /Q "%LNK%" >nul 2>&1
+if exist "%DEST%\launch_hidden.vbs" del /F /Q "%DEST%\launch_hidden.vbs" >nul 2>&1
 if exist "%DEST%" rmdir /S /Q "%DEST%" >nul 2>&1
 
 echo [OK] CreaIsland fue desinstalado por completo.
