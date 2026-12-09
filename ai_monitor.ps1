@@ -741,8 +741,14 @@ public static class EtwFpsMonitor {
     [DllImport("advapi32.dll")]
     private static extern uint CloseTrace(ulong traceHandle);
 
+    private struct EventBatch {
+        public int Count;
+        public long FirstTs;
+        public long LastTs;
+    }
+
     private static readonly object _lock = new object();
-    private static readonly Dictionary<uint, Dictionary<int, int>> _pidEventFrames = new Dictionary<uint, Dictionary<int, int>>();
+    private static readonly Dictionary<uint, Dictionary<int, EventBatch>> _pidEventFrames = new Dictionary<uint, Dictionary<int, EventBatch>>();
     private static readonly HashSet<string> _desktopClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
         "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "ApplicationManager_ImmersiveShellWindow"
     };
@@ -755,7 +761,7 @@ public static class EtwFpsMonitor {
     private static long _totalCallbacks = 0;
     private static ulong _prevDwmFrame = 0;
     private static uint _prevDxPresent = 0;
-    private static long _prevDwmMs = 0;
+    private static long _prevDwmTicks = 0;
     private static ulong _sessionHandle = 0;
     private static ulong _traceHandle = unchecked((ulong)-1);
     private static IntPtr _logfilePtr = IntPtr.Zero;
@@ -764,7 +770,7 @@ public static class EtwFpsMonitor {
     private static BufferCallbackDelegate _pinnedBufCallback = null;
     private static System.Threading.Thread _traceThread = null;
     private static readonly System.Diagnostics.Stopwatch _sw = System.Diagnostics.Stopwatch.StartNew();
-    private static long _lastReadMs = 0;
+    private static long _lastReadTicks = 0;
     private static readonly uint _ownPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
 
     private static IntPtr AllocTraceProperties(out int totalSize) {
@@ -807,16 +813,25 @@ public static class EtwFpsMonitor {
             uint pid = (uint)Marshal.ReadInt32(recordPtr, 12);
             if (pid == 0 || pid == _ownPid) return;
 
+            long evTs = Marshal.ReadInt64(recordPtr, 16);
             int key = (provTag << 16) | eventId;
             lock (_lock) {
-                Dictionary<int, int> evMap;
+                Dictionary<int, EventBatch> evMap;
                 if (!_pidEventFrames.TryGetValue(pid, out evMap)) {
-                    evMap = new Dictionary<int, int>();
+                    evMap = new Dictionary<int, EventBatch>();
                     _pidEventFrames[pid] = evMap;
                 }
-                int cur;
-                evMap.TryGetValue(key, out cur);
-                evMap[key] = cur + 1;
+                EventBatch b;
+                if (!evMap.TryGetValue(key, out b)) {
+                    b.Count = 1;
+                    b.FirstTs = evTs;
+                    b.LastTs = evTs;
+                } else {
+                    b.Count++;
+                    if (evTs > 0 && (b.FirstTs <= 0 || evTs < b.FirstTs)) b.FirstTs = evTs;
+                    if (evTs > b.LastTs) b.LastTs = evTs;
+                }
+                evMap[key] = b;
             }
         } catch {}
     }
@@ -832,23 +847,23 @@ public static class EtwFpsMonitor {
             ti.cbSize = (uint)Marshal.SizeOf(typeof(DWM_TIMING_INFO));
             if (DwmGetCompositionTimingInfo(IntPtr.Zero, ref ti) != 0) return 0;
 
-            long nowMs = _sw.ElapsedMilliseconds;
+            long nowTicks = _sw.ElapsedTicks;
             ulong curFrame = ti.cFrame;
             uint curDx = ti.cDXPresent;
-            if (_prevDwmMs == 0 || curFrame < _prevDwmFrame) {
+            if (_prevDwmTicks == 0 || curFrame < _prevDwmFrame) {
                 _prevDwmFrame = curFrame;
                 _prevDxPresent = curDx;
-                _prevDwmMs = nowMs;
+                _prevDwmTicks = nowTicks;
                 return 0;
             }
-            double dtSec = (nowMs - _prevDwmMs) / 1000.0;
+            double dtSec = (double)(nowTicks - _prevDwmTicks) / System.Diagnostics.Stopwatch.Frequency;
             if (dtSec < 0.25) return 0;
             ulong dFrames = curFrame - _prevDwmFrame;
             ulong dDx = (curDx >= _prevDxPresent) ? (ulong)(curDx - _prevDxPresent) : 0UL;
             ulong best = (dDx > dFrames) ? dDx : dFrames;
             _prevDwmFrame = curFrame;
             _prevDxPresent = curDx;
-            _prevDwmMs = nowMs;
+            _prevDwmTicks = nowTicks;
             int fps = (int)Math.Round(best / dtSec);
             return (fps > 0 && fps <= 1000) ? fps : 0;
         } catch {
@@ -916,7 +931,7 @@ public static class EtwFpsMonitor {
 
             _running = true;
             _traceThreadDone = false;
-            _lastReadMs = _sw.ElapsedMilliseconds;
+            _lastReadTicks = _sw.ElapsedTicks;
             _traceThread = new System.Threading.Thread(() => {
                 try {
                     ulong[] handles = new ulong[] { _traceHandle };
@@ -953,32 +968,39 @@ public static class EtwFpsMonitor {
         EnsureStarted();
         if (!_running) return result;
 
-        long nowMs = _sw.ElapsedMilliseconds;
-        double dtSec = (nowMs - _lastReadMs) / 1000.0;
+        long nowTicks = _sw.ElapsedTicks;
+        double dtSec = (double)(nowTicks - _lastReadTicks) / System.Diagnostics.Stopwatch.Frequency;
         if (dtSec < 0.25) return result;
-        _lastReadMs = nowMs;
+        _lastReadTicks = nowTicks;
 
-        Dictionary<uint, int> snap = null;
+        Dictionary<uint, Dictionary<int, EventBatch>> snap = null;
         lock (_lock) {
             if (_pidEventFrames.Count > 0) {
-                snap = new Dictionary<uint, int>();
-                foreach (var kv in _pidEventFrames) {
-                    int maxFrames = 0;
-                    foreach (int cnt in kv.Value.Values) {
-                        if (cnt > maxFrames) maxFrames = cnt;
-                    }
-                    if (maxFrames > 0) snap[kv.Key] = maxFrames;
-                }
+                snap = new Dictionary<uint, Dictionary<int, EventBatch>>(_pidEventFrames);
                 _pidEventFrames.Clear();
             }
         }
         if (snap == null) return result;
 
+        double qpcFreq = (double)System.Diagnostics.Stopwatch.Frequency;
         foreach (var kv in snap) {
-            if (kv.Key == 0 || kv.Key == _ownPid || kv.Value <= 0) continue;
-            int fps = (int)Math.Round(kv.Value / dtSec);
-            if (fps > 0 && fps <= 1000) {
-                result[kv.Key] = fps;
+            if (kv.Key == 0 || kv.Key == _ownPid) continue;
+            int bestFps = 0;
+            foreach (EventBatch b in kv.Value.Values) {
+                if (b.Count < 2) continue;
+                int fps = 0;
+                double spanSec = (b.LastTs > b.FirstTs && b.FirstTs > 0) ? ((double)(b.LastTs - b.FirstTs) / qpcFreq) : 0.0;
+                if (spanSec >= 0.15 && spanSec <= 6.0) {
+                    fps = (int)Math.Round((b.Count - 1) / spanSec);
+                } else if (dtSec >= 0.25 && dtSec <= 6.0) {
+                    fps = (int)Math.Round(b.Count / dtSec);
+                }
+                if (fps > bestFps && fps <= 1000) {
+                    bestFps = fps;
+                }
+            }
+            if (bestFps > 0) {
+                result[kv.Key] = bestFps;
             }
         }
         return result;
@@ -2579,14 +2601,46 @@ $script:HwPollScript = {
         return $null
     }
 
-    # Contador de FPS pasivo y seguro via ETW nativo + fallback DwmGetCompositionTimingInfo (persiste sobre juegos activos incluso al hacer Alt+Tab)
+    # Contador de FPS pasivo y seguro via ETW nativo (timestamps QPC/Stopwatch) + suavizado EMA (0.35 nuevo + 0.65 anterior)
     $fps = $null
     $fpsErr = ''
     try {
         $pidFpsMap = [EtwFpsMonitor]::ReadAllPidFps()
         $activeGame = Get-ActiveGameProcess -PidFpsDict $pidFpsMap
         if ($null -ne $activeGame -and $activeGame.Fps -gt 0) {
-            $fps = [int]$activeGame.Fps
+            $script:FpsMissCount = 0
+            if ($script:FpsActivePid -ne [uint32]$activeGame.Pid) {
+                $script:FpsActivePid   = [uint32]$activeGame.Pid
+                $script:FpsEma         = $null
+                $script:FpsOutlierSkip = 0
+            }
+            $rawFps = [double]$activeGame.Fps
+            if ($null -eq $script:FpsEma) {
+                $script:FpsEma = $rawFps
+                $script:FpsOutlierSkip = 0
+            } else {
+                $emaCur = [double]$script:FpsEma
+                $isOutlier = ($emaCur -ge 15.0) -and (($rawFps -lt ($emaCur * 0.35)) -or ($rawFps -gt ($emaCur * 2.2)))
+                if ($isOutlier -and $script:FpsOutlierSkip -lt 1) {
+                    $script:FpsOutlierSkip++
+                } else {
+                    $script:FpsOutlierSkip = 0
+                    $script:FpsEma = (0.35 * $rawFps) + (0.65 * $emaCur)
+                }
+            }
+            $fps = [int][Math]::Max(1, [Math]::Min(1000, [Math]::Round([double]$script:FpsEma)))
+        } else {
+            # Si el juego sigue vivo pero llego un bufer ETW vacio en este ciclo, mantener EMA hasta 2 ciclos antes de reiniciar
+            $gameStillAlive = ($null -ne $script:FpsActivePid -and $script:FpsActivePid -gt 0 -and $null -ne $script:ProcPathMap -and $script:ProcPathMap.ContainsKey([uint32]$script:FpsActivePid))
+            if ($gameStillAlive -and $null -ne $script:FpsEma -and $script:FpsMissCount -lt 2) {
+                $script:FpsMissCount++
+                $fps = [int][Math]::Max(1, [Math]::Min(1000, [Math]::Round([double]$script:FpsEma)))
+            } else {
+                $script:FpsEma         = $null
+                $script:FpsActivePid   = [uint32]0
+                $script:FpsMissCount   = 0
+                $script:FpsOutlierSkip = 0
+            }
         }
         if ($null -eq $script:FpsPollCount) { $script:FpsPollCount = 0 }
         $script:FpsPollCount++
