@@ -2510,20 +2510,33 @@ $script:HwPollScript = {
             $script:ProcPathMap = $map
         }
 
-        $excluded = @(
+        $excludedExact = @(
             'brave', 'chrome', 'msedge', 'firefox', 'discord', 'obs64',
-            'explorer', 'dwm', 'powershell', 'pwsh',
-            'leagueclient', 'leagueclientux', 'leagueclientuxrender', 'leaguecrashhandler64',
-            'riotclientservices', 'riotclientux', 'riotclientuxrender', 'riot client', 'riotclientcrashhandler',
-            'steam', 'steamwebhelper', 'epicgameslauncher',
-            'battlenet', 'battle.net', 'eaapp', 'eadesktop',
-            'ubisoftconnect', 'upc', 'gogalaxy', 'goggalaxy', 'xboxpcapp'
+            'explorer', 'dwm', 'powershell', 'pwsh', 'upc'
+        )
+        $excludedPatterns = @(
+            '*leagueclient*', '*riotclient*', '*riot*', '*steam*', '*epicgames*',
+            '*battlenet*', '*battle.net*', '*eaapp*', '*eadesktop*', '*ubisoft*',
+            '*gog*', '*xbox*', '*blitz*', '*overwolf*', '*porofessor*',
+            '*mobalytics*', '*webhelper*', '*webview*', '*cef*',
+            '*crashhandler*', '*antigravity*', '*spotify*', '*electron*'
         )
         $knownGames = @(
             'league of legends', 'valorant-win64-shipping', 'wow', 'wowclassic', 'wowt',
             'cs2', 'dota2', 'fortniteclient-win64-shipping', 'r5apex', 'overwatch', 'genshinimpact'
         )
         $libPattern = '(?i)\\(Riot Games|Steam\\steamapps|Epic Games|Battle\.net|World of Warcraft|MuOnline)\\'
+
+        function Test-IsExcludedProc {
+            param([string]$ProcName)
+            if ([string]::IsNullOrWhiteSpace($ProcName)) { return $false }
+            if ($knownGames -contains $ProcName) { return $false }
+            if ($excludedExact -contains $ProcName) { return $true }
+            foreach ($pat in $excludedPatterns) {
+                if ($ProcName -like $pat) { return $true }
+            }
+            return $false
+        }
 
         $fgPid = [uint32]0
         try { $fgPid = [EtwFpsMonitor]::GetForegroundPid() } catch {}
@@ -2547,7 +2560,7 @@ $script:HwPollScript = {
                     if ($pFps -gt $dwmFps) { $dwmFps = $pFps }
                     continue
                 }
-                if ($pName -and ($excluded -contains $pName)) { continue }
+                if (Test-IsExcludedProc -ProcName $pName) { continue }
 
                 $isGame = $false
                 if ($pPath -and ($script:GameBarPaths.Contains($pPath) -or ($pPath -match $libPattern))) {
@@ -2590,7 +2603,7 @@ $script:HwPollScript = {
                 $gPid  = [uint32]$entry.Key
                 $gName = $entry.Value.Name
                 $gPath = $entry.Value.Path
-                if ($gName -and ($excluded -contains $gName)) { continue }
+                if (Test-IsExcludedProc -ProcName $gName) { continue }
                 $isKnownGame = ($gPath -and ($script:GameBarPaths.Contains($gPath) -or ($gPath -match $libPattern))) -or
                                ($gName -and ($script:GameBarNames.Contains($gName) -or ($knownGames -contains $gName)))
                 if ($isKnownGame) {
@@ -2617,7 +2630,7 @@ $script:HwPollScript = {
                 $script:FpsOutlierSkip = 0
             }
             $rawFps = [double]$activeGame.Fps
-            if ($null -eq $script:FpsEma) {
+            if ($null -eq $script:FpsEma -or [double]$script:FpsEma -le 0.0) {
                 $script:FpsEma = $rawFps
                 $script:FpsOutlierSkip = 0
             } else {
@@ -2632,17 +2645,11 @@ $script:HwPollScript = {
             }
             $fps = [int][Math]::Max(1, [Math]::Min(1000, [Math]::Round([double]$script:FpsEma)))
         } else {
-            # Si el juego sigue vivo pero llego un bufer ETW vacio en este ciclo, mantener EMA hasta 2 ciclos antes de reiniciar
-            $gameStillAlive = ($null -ne $script:FpsActivePid -and $script:FpsActivePid -gt 0 -and $null -ne $script:ProcPathMap -and $script:ProcPathMap.ContainsKey([uint32]$script:FpsActivePid))
-            if ($gameStillAlive -and $null -ne $script:FpsEma -and $script:FpsMissCount -lt 2) {
-                $script:FpsMissCount++
-                $fps = [int][Math]::Max(1, [Math]::Min(1000, [Math]::Round([double]$script:FpsEma)))
-            } else {
-                $script:FpsEma         = $null
-                $script:FpsActivePid   = [uint32]0
-                $script:FpsMissCount   = 0
-                $script:FpsOutlierSkip = 0
-            }
+            # Sin juego activo: reiniciar EMA de inmediato para ocultar CompactFpsGroup al instante
+            $script:FpsEma         = 0.0
+            $script:FpsActivePid   = [uint32]0
+            $script:FpsMissCount   = 0
+            $script:FpsOutlierSkip = 0
         }
         if ($null -eq $script:FpsPollCount) { $script:FpsPollCount = 0 }
         $script:FpsPollCount++

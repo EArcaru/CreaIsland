@@ -51,7 +51,7 @@ ping 127.0.0.1 -n 2 >nul
 
 if not exist "%DEST%" mkdir "%DEST%"
 copy /Y "%SRC%ai_monitor.ps1" "%DEST%\ai_monitor.ps1" >nul
-copy /Y "%SRC%launch_hidden.vbs" "%DEST%\launch_hidden.vbs" >nul
+if exist "%DEST%\launch_hidden.vbs" del /F /Q "%DEST%\launch_hidden.vbs" >nul 2>&1
 if exist "%SRC%creaisland.ico" copy /Y "%SRC%creaisland.ico" "%DEST%\creaisland.ico" >nul
 if exist "%SRC%libs" (
     if not exist "%DEST%\libs" mkdir "%DEST%\libs"
@@ -76,15 +76,16 @@ if "%RL%"=="HIGHEST" (
 if exist "%LNK%" del /F /Q "%LNK%" >nul 2>&1
 
 :: Registrar tarea programada de inicio automatico con /RL HIGHEST (si hubo UAC) o /RL LIMITED (respaldo)
-schtasks /Create /TN "%TASK_NAME%" /TR "wscript.exe \"%DEST%\launch_hidden.vbs\"" /SC ONLOGON /RL %RL% /F >nul 2>&1
+:: Ejecuta powershell.exe directamente (sin wscript.exe ni launch_hidden.vbs para evitar falsos positivos de Defender)
+schtasks /Create /TN "%TASK_NAME%" /TR "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%DEST%\ai_monitor.ps1\"" /SC ONLOGON /RL %RL% /F >nul 2>&1
 if %errorlevel%==0 (
     echo [OK] Tarea programada "%TASK_NAME%" registrada ^(/RL %RL%^).
     schtasks /Run /TN "%TASK_NAME%" >nul 2>&1
-    if %errorlevel% NEQ 0 start "" wscript.exe "%DEST%\launch_hidden.vbs"
+    if %errorlevel% NEQ 0 powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File','%DEST%\ai_monitor.ps1' -WindowStyle Hidden" >nul 2>&1
 ) else (
     echo [AVISO] No se pudo registrar la tarea programada; usando inicio en shell:startup...
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%LNK%'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '\"%DEST%\launch_hidden.vbs\"'; $s.WorkingDirectory = '%DEST%'; if (Test-Path '%DEST%\creaisland.ico') { $s.IconLocation = '%DEST%\creaisland.ico,0' }; $s.Description = 'CreaIsland Dynamic Island'; $s.Save()"
-    start "" wscript.exe "%DEST%\launch_hidden.vbs"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%LNK%'); $s.TargetPath = 'powershell.exe'; $s.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"%DEST%\ai_monitor.ps1\"'; $s.WorkingDirectory = '%DEST%'; $s.WindowStyle = 7; if (Test-Path '%DEST%\creaisland.ico') { $s.IconLocation = '%DEST%\creaisland.ico,0' }; $s.Description = 'CreaIsland Dynamic Island'; $s.Save()"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File','%DEST%\ai_monitor.ps1' -WindowStyle Hidden" >nul 2>&1
 )
 
 echo.
