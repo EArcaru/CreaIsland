@@ -2527,7 +2527,7 @@ $script:HwPollScript = {
             'league of legends', 'valorant-win64-shipping', 'wow', 'wowclassic', 'wowt',
             'cs2', 'dota2', 'fortniteclient-win64-shipping', 'r5apex', 'overwatch', 'genshinimpact'
         )
-        $libPattern = '(?i)\\(Riot Games|Steam\\steamapps|Epic Games|Battle\.net|World of Warcraft|MuOnline)\\'
+        $libPattern = '(?i)\\(SteamApps\\common|Riot Games\\League of Legends\\Game|Epic Games|XboxGames|World of Warcraft|MuOnline)\\'
 
         function Test-IsExcludedProc {
             param([string]$ProcName, [string]$ProcPath = '')
@@ -2593,26 +2593,23 @@ $script:HwPollScript = {
             return [PSCustomObject]@{ Pid = $bestPid; Fps = $bestFps; Source = 'Direct-BG' }
         }
 
-        # Fallback DX11 Flip-Model en ventana / modo sin Admin: si hay un juego activo sin minimizar cuyo PID directo dio 0 FPS, usar FPS de dwm.exe (ETW) o DwmGetCompositionTimingInfo (sin Admin)
+        # Fallback estrictamente validado: solo si hay un juego real con ventana visible sin minimizar (!IsIconic) y DwmTiming > 0
+        # (nunca usa DwmEtw generico ni procesos zombi sin ventana como League of Legends.exe en segundo plano)
         $dwmTimingFps = 0
         try { $dwmTimingFps = [EtwFpsMonitor]::ReadDwmTimingFps() } catch {}
         $script:LastDwmEtwFps    = $dwmFps
         $script:LastDwmTimingFps = $dwmTimingFps
-        $fallbackFps = if ($dwmFps -gt 0) { $dwmFps } elseif ($dwmTimingFps -gt 0) { $dwmTimingFps } else { 0 }
-        $fallbackSrc = if ($dwmFps -gt 0) { 'DWM-ETW' } else { 'DWM-Timing' }
 
-        if ($fallbackFps -gt 0 -and $null -ne $script:ProcPathMap) {
+        if ($dwmTimingFps -gt 0 -and $null -ne $script:ProcPathMap) {
             foreach ($entry in $script:ProcPathMap.GetEnumerator()) {
                 $gPid  = [uint32]$entry.Key
                 $gName = $entry.Value.Name
                 $gPath = $entry.Value.Path
                 if (Test-IsExcludedProc -ProcName $gName -ProcPath $gPath) { continue }
-                $isKnownGame = ($gPath -and ($script:GameBarPaths.Contains($gPath) -or ($gPath -match $libPattern))) -or
-                               ($gName -and ($script:GameBarNames.Contains($gName) -or ($knownGames -contains $gName)))
-                if ($isKnownGame) {
-                    if (($knownGames -contains $gName) -or [IslandWin32]::HasNonMinimizedWindow($gPid)) {
-                        return [PSCustomObject]@{ Pid = $gPid; Fps = $fallbackFps; Source = $fallbackSrc }
-                    }
+                $isRealGame = ($gPath -and ($script:GameBarPaths.Contains($gPath) -or ($gPath -match $libPattern))) -or
+                              ($gName -and ($script:GameBarNames.Contains($gName) -or ($knownGames -contains $gName)))
+                if ($isRealGame -and [IslandWin32]::HasNonMinimizedWindow($gPid)) {
+                    return [PSCustomObject]@{ Pid = $gPid; Fps = $dwmTimingFps; Source = 'DWM-Timing' }
                 }
             }
         }
