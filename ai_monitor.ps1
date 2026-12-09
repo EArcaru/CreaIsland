@@ -2504,16 +2504,19 @@ $script:HwPollScript = {
         }
 
         if ($fgGameFps -gt 0) {
-            return [PSCustomObject]@{ Pid = $fgPid; Fps = $fgGameFps }
+            return [PSCustomObject]@{ Pid = $fgPid; Fps = $fgGameFps; Source = 'Direct-FG' }
         }
         if ($bestFps -gt 0) {
-            return [PSCustomObject]@{ Pid = $bestPid; Fps = $bestFps }
+            return [PSCustomObject]@{ Pid = $bestPid; Fps = $bestFps; Source = 'Direct-BG' }
         }
 
         # Fallback DX11 Flip-Model en ventana / modo sin Admin: si hay un juego activo sin minimizar cuyo PID directo dio 0 FPS, usar FPS de dwm.exe (ETW) o DwmGetCompositionTimingInfo (sin Admin)
         $dwmTimingFps = 0
         try { $dwmTimingFps = [EtwFpsMonitor]::ReadDwmTimingFps() } catch {}
+        $script:LastDwmEtwFps    = $dwmFps
+        $script:LastDwmTimingFps = $dwmTimingFps
         $fallbackFps = if ($dwmFps -gt 0) { $dwmFps } elseif ($dwmTimingFps -gt 0) { $dwmTimingFps } else { 0 }
+        $fallbackSrc = if ($dwmFps -gt 0) { 'DWM-ETW' } else { 'DWM-Timing' }
 
         if ($fallbackFps -gt 0 -and $null -ne $script:ProcPathMap) {
             foreach ($entry in $script:ProcPathMap.GetEnumerator()) {
@@ -2525,7 +2528,7 @@ $script:HwPollScript = {
                                ($gName -and ($script:GameBarNames.Contains($gName) -or ($knownGames -contains $gName)))
                 if ($isKnownGame) {
                     if ([IslandWin32]::HasNonMinimizedWindow($gPid)) {
-                        return [PSCustomObject]@{ Pid = $gPid; Fps = $fallbackFps; Source = (if ($dwmFps -gt 0) { 'DWM-ETW' } else { 'DWM-Timing' }) }
+                        return [PSCustomObject]@{ Pid = $gPid; Fps = $fallbackFps; Source = $fallbackSrc }
                     }
                 }
             }
@@ -2535,6 +2538,7 @@ $script:HwPollScript = {
 
     # Contador de FPS pasivo y seguro via ETW nativo + fallback DwmGetCompositionTimingInfo (persiste sobre juegos activos incluso al hacer Alt+Tab)
     $fps = $null
+    $fpsErr = ''
     try {
         $pidFpsMap = [EtwFpsMonitor]::ReadAllPidFps()
         $activeGame = Get-ActiveGameProcess -PidFpsDict $pidFpsMap
@@ -2547,12 +2551,18 @@ $script:HwPollScript = {
             $script:FpsDiagLogged = $true
             $etwDiag = [EtwFpsMonitor]::GetDiagSummary()
             $rawCount = if ($pidFpsMap) { $pidFpsMap.Count } else { 0 }
-            $agTxt = if ($activeGame) { "Pid=$($activeGame.Pid) Fps=$($activeGame.Fps)" } else { 'none' }
-            if (-not [string]::IsNullOrWhiteSpace($LogPath)) {
-                "$(Get-Date -Format 'HH:mm:ss.fff') FpsDiag: $etwDiag RawPids=$rawCount ActiveGame=[$agTxt] Result=$fps" | Out-File -FilePath $LogPath -Encoding UTF8 -Append
+            $agTxt = if ($activeGame) { "Pid=$($activeGame.Pid) Fps=$($activeGame.Fps) Src=$($activeGame.Source)" } else { 'none' }
+            if (-not [string]::IsNullOrWhiteSpace($StartupLogPath)) {
+                "$(Get-Date -Format 'HH:mm:ss.fff') FpsDiag: $etwDiag RawPids=$rawCount DwmEtw=$($script:LastDwmEtwFps) DwmTiming=$($script:LastDwmTimingFps) ActiveGame=[$agTxt] Result=$fps" | Out-File -FilePath $StartupLogPath -Encoding UTF8 -Append
             }
         }
-    } catch {}
+    } catch {
+        $fpsErr = $_.Exception.Message
+        if (-not $script:FpsDiagLogged -and -not [string]::IsNullOrWhiteSpace($StartupLogPath)) {
+            $script:FpsDiagLogged = $true
+            "$(Get-Date -Format 'HH:mm:ss.fff') FpsDiag: Err='$fpsErr'" | Out-File -FilePath $StartupLogPath -Encoding UTF8 -Append
+        }
+    }
 
     return [PSCustomObject]@{
         CpuPct     = $cpuPct
