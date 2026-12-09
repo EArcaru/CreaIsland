@@ -2513,9 +2513,11 @@ $script:HwPollScript = {
         $excluded = @(
             'brave', 'chrome', 'msedge', 'firefox', 'discord', 'obs64',
             'explorer', 'dwm', 'powershell', 'pwsh',
-            'riotclientservices', 'riotclientux', 'riotclientuxrender', 'riot client',
             'leagueclient', 'leagueclientux', 'leagueclientuxrender', 'leaguecrashhandler64',
-            'steamwebhelper', 'epicgameslauncher', 'battle.net'
+            'riotclientservices', 'riotclientux', 'riotclientuxrender', 'riot client', 'riotclientcrashhandler',
+            'steam', 'steamwebhelper', 'epicgameslauncher',
+            'battlenet', 'battle.net', 'eaapp', 'eadesktop',
+            'ubisoftconnect', 'upc', 'gogalaxy', 'goggalaxy', 'xboxpcapp'
         )
         $knownGames = @(
             'league of legends', 'valorant-win64-shipping', 'wow', 'wowclassic', 'wowt',
