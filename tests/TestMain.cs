@@ -30,6 +30,7 @@ namespace CreaIsland.Tests
                     SetShellWindow(new System.Windows.Interop.WindowInteropHelper(desk).Handle);
                 }
                 Directory.CreateDirectory(AppPaths.DataDir);
+                if (args.Length > 2) { ClaudeCli.OpenLogin(ClaudeCli.Install()); return 0; } // instalar + iniciar sesion
                 AiQuotaReader.ClaudeReading r = ClaudeCli.ReadUsage();
                 Console.WriteLine((ClaudeCli.Find() ?? "sin Claude Code") + " -> " + (r == null ? "sin datos" : "5h " + r.FiveUsed + "% usado, semana " + r.WeekUsed + "% usado"));
                 return 0;
@@ -119,6 +120,10 @@ namespace CreaIsland.Tests
             try
             {
                 TestMain.Eq(Path.Combine(bundle, @"2.1.120\claude.exe"), ClaudeCli.Find(root, Path.Combine(root, "Roaming"), local, ""), "Usa la version mas nueva incluida en la app");
+                string winget = Path.Combine(local, @"Microsoft\WinGet\Packages\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe");
+                Directory.CreateDirectory(winget);
+                File.WriteAllText(Path.Combine(winget, "claude.exe"), "");
+                TestMain.Eq(Path.Combine(winget, "claude.exe"), ClaudeCli.Find(root, Path.Combine(root, "Roaming"), local, ""), "Instalado con winget sin enlace en Links");
                 string bin = Path.Combine(root, @".local\bin");
                 Directory.CreateDirectory(bin);
                 File.WriteAllText(Path.Combine(bin, "claude.exe"), "");

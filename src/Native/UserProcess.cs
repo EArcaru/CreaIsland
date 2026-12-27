@@ -12,7 +12,7 @@ namespace CreaIsland.Native
     /// </summary>
     internal static class UserProcess
     {
-        /// <summary>Codigo de salida, o null si no termino a tiempo. Con visible=true no espera y devuelve 0.</summary>
+        /// <summary>Codigo de salida, o null si no termino a tiempo. Con timeoutMs=0 no espera y devuelve 0.</summary>
         public static int? Run(string commandLine, string directory, bool visible, int timeoutMs)
         {
             var si = new STARTUPINFO { dwFlags = STARTF_USESHOWWINDOW, wShowWindow = (short)(visible ? 1 : 0) };
@@ -35,7 +35,7 @@ namespace CreaIsland.Native
             }
             try
             {
-                if (visible) return 0;
+                if (timeoutMs == 0) return 0;
                 if (WaitForSingleObject(pi.hProcess, timeoutMs) != 0)
                 {
                     TerminateProcess(pi.hProcess, 1);

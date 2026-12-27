@@ -223,14 +223,20 @@ namespace CreaIsland.UI
             if (opened) RefreshAi();
         }
 
-        private void ConnectClaude()
+        private bool _connecting;
+
+        private async void ConnectClaude()
         {
+            if (_connecting) return;
+            _connecting = true;
             try
             {
                 string exe = ClaudeCli.Find();
                 if (exe == null && System.Windows.Forms.MessageBox.Show(
                     "Para ver el uso de Claude en vivo hace falta Claude Code, el programa oficial de Anthropic.\n\n\u00BFInstalarlo ahora con winget e iniciar sesion?",
                     "CreaIsland", System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Question) != System.Windows.Forms.DialogResult.Yes) return;
+                if (exe == null) exe = await System.Threading.Tasks.Task.Run(() => ClaudeCli.Install());
+                if (exe == null) throw new System.IO.FileNotFoundException("Claude Code no quedo instalado");
                 ClaudeCli.OpenLogin(exe);
             }
             catch (Exception ex)
@@ -238,6 +244,7 @@ namespace CreaIsland.UI
                 Log.Once("Claude.Connect", ex);
                 System.Windows.Forms.MessageBox.Show("No se pudo abrir el inicio de sesion.\nAbre una terminal y ejecuta: claude auth login", "CreaIsland");
             }
+            finally { _connecting = false; }
         }
 
         private static QuotaState Presence(bool on, QuotaState last, QuotaState current)

@@ -18,7 +18,9 @@ namespace CreaIsland.Services
         {
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             return Find(home, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Environment.GetEnvironmentVariable("PATH") ?? "");
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                // El PATH del registro incluye lo instalado despues de abrir la isla.
+                Environment.GetEnvironmentVariable("PATH") + ";" + Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User));
         }
 
         internal static string Find(string home, string roaming, string local, string path)
@@ -29,6 +31,10 @@ namespace CreaIsland.Services
                 Path.Combine(local, @"Microsoft\WinGet\Links\claude.exe"),
                 Path.Combine(roaming, @"npm\claude.cmd"),
             };
+            // Sin permiso para crear enlaces simbolicos, winget no usa Links: deja el programa solo en su carpeta.
+            string winget = Path.Combine(local, @"Microsoft\WinGet\Packages");
+            if (Directory.Exists(winget))
+                files.AddRange(Directory.GetDirectories(winget, "Anthropic.ClaudeCode*").Select(d => Path.Combine(d, "claude.exe")));
             foreach (string dir in path.Split(';'))
             {
                 // Rutas raras del PATH: se ignoran. WindowsApps contiene el alias de la app de escritorio, no Claude Code.
@@ -103,15 +109,20 @@ namespace CreaIsland.Services
             return "";
         }
 
-        /// <summary>Abre una consola con el inicio de sesion oficial. Con exe null instala antes Claude Code con winget.</summary>
+        /// <summary>Instala Claude Code con winget en una consola visible y espera a que termine. Devuelve su ruta, o null.</summary>
+        public static string Install()
+        {
+            UserProcess.Run(Shell("/c", "title Instalando Claude Code & winget install --id Anthropic.ClaudeCode --exact"), Home, true, 20 * 60000);
+            return Find();
+        }
+
+        /// <summary>Abre una consola con el inicio de sesion oficial.</summary>
         public static void OpenLogin(string exe)
         {
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string login = exe == null
-                ? "winget install --id Anthropic.ClaudeCode --exact && \"%LOCALAPPDATA%\\Microsoft\\WinGet\\Links\\claude.exe\" auth login"
-                : "\"" + exe + "\" auth login";
-            UserProcess.Run(Shell("/k", "title Conectar Claude con CreaIsland & " + login), home, true, 0);
+            UserProcess.Run(Shell("/k", "title Conectar Claude con CreaIsland & \"" + exe + "\" auth login"), Home, true, 0);
         }
+
+        private static string Home { get { return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); } }
 
         private static string Shell(string mode, string command)
         {
