@@ -22,6 +22,7 @@ namespace CreaIsland.UI
 
         public TrayMenu()
         {
+            _menu.Renderer = new DarkRenderer();
             _track = Item("Sin reproduccion", null);
             _track.Enabled = false;
             _ai = Item("IA: Gemini -- | Claude --", null);
@@ -121,6 +122,29 @@ namespace CreaIsland.UI
                 try { using (Icon tmp = Icon.FromHandle(h)) return (Icon)tmp.Clone(); }
                 finally { DestroyIcon(h); }
             }
+        }
+
+        /// <summary>Menu oscuro: el resaltado por defecto es claro y no deja leer el texto blanco.</summary>
+        private sealed class DarkRenderer : ToolStripProfessionalRenderer
+        {
+            public DarkRenderer() : base(new DarkColors()) { RoundedEdges = false; }
+
+            protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+            {
+                e.ArrowColor = Color.White;
+                base.OnRenderArrow(e);
+            }
+        }
+
+        private sealed class DarkColors : ProfessionalColorTable
+        {
+            private static readonly Color Hover = Color.FromArgb(48, 51, 60), Line = Color.FromArgb(52, 55, 64);
+            public override Color MenuItemSelected { get { return Hover; } }
+            public override Color MenuItemBorder { get { return Hover; } }
+            public override Color MenuBorder { get { return Line; } }
+            public override Color ToolStripDropDownBackground { get { return Back; } }
+            public override Color SeparatorDark { get { return Line; } }
+            public override Color SeparatorLight { get { return Back; } }
         }
 
         [DllImport("user32.dll")]

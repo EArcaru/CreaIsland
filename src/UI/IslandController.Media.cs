@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using CreaIsland.Services;
 
@@ -15,13 +16,17 @@ namespace CreaIsland.UI
     {
         private readonly IMediaService _media;
         private readonly AlbumArt _art = new AlbumArt();
-        private FrameworkElement _compactMedia, _mediaSection, _seekRow, _seekTrack, _artFallback, _detailPlatBox;
+        private FrameworkElement _compactMedia, _mediaSection, _seekRow, _seekTrack, _artFallback, _detailPlatBox, _detailArtFallback, _equalizer;
         private ScaleTransform _mediaScale;
         private Border _seekBar, _platBadge, _sourceBadge;
         private Path _platPath, _detailPlatPath;
         private TextBlock _posText, _durText, _cTitle, _cArtist, _dTitle, _dSub, _sourceText;
-        private Image _artImage;
-        private Button _btnPlay, _btnLoop;
+        private Image _artImage, _detailArt;
+        private Button _btnLoop;
+        private Path _playIcon;
+        private TextBlock _loopCount;
+        private Border[] _eq;
+        private bool _eqOn;
 
         private MediaSnapshot _snap = MediaSnapshot.Empty;
         private bool _mediaVisible, _mediaBusy;
@@ -50,10 +55,17 @@ namespace CreaIsland.UI
             _cArtist = Find<TextBlock>("CompactArtist");
             _dTitle = Find<TextBlock>("DetailTitle");
             _dSub = Find<TextBlock>("DetailSub");
-            _btnPlay = Find<Button>("BtnPlay");
+            _detailArt = Find<Image>("DetailArt");
+            _detailArtFallback = Find<FrameworkElement>("DetailArtFallback");
+            _playIcon = Find<Path>("PlayIcon");
+            _playIcon.Data = Palette.PlayIcon;
+            _loopCount = Find<TextBlock>("LoopCount");
+            _equalizer = Find<FrameworkElement>("Equalizer");
+            _eq = new[] { Find<Border>("Eq1"), Find<Border>("Eq2"), Find<Border>("Eq3") };
+            foreach (Border bar in _eq) bar.RenderTransform = new ScaleTransform(1, 0.25);
             _btnLoop = Find<Button>("BtnLoop");
 
-            _btnPlay.Click += (s, e) => Command(_media.ToggleAsync);
+            Find<Button>("BtnPlay").Click += (s, e) => Command(_media.ToggleAsync);
             Find<Button>("BtnNext").Click += (s, e) => Command(_media.NextAsync);
             Find<Button>("BtnPrev").Click += (s, e) => Command(_media.PreviousAsync);
             _tray.PlayPause += () => Command(_media.ToggleAsync);
@@ -92,10 +104,42 @@ namespace CreaIsland.UI
             if (img != null && snap.TrackKey == _snap.TrackKey && !_disposed) SetArt(img);
         }
 
-        private void SetArt(ImageSource img)
+        private void SetArt(BitmapSource img)
         {
-            _artImage.Source = img;
-            _artFallback.Visibility = Show(img == null);
+            _artImage.Source = _detailArt.Source = img;
+            _artFallback.Visibility = _detailArtFallback.Visibility = Show(img == null);
+
+            Color accent = Palette.Accent(img);
+            var brush = new SolidColorBrush(accent);
+            brush.Freeze();
+            _seekBar.Background = brush;
+            foreach (Border bar in _eq) bar.Background = brush;
+            var glow = new LinearGradientBrush(Color.FromArgb(0x42, accent.R, accent.G, accent.B), Color.FromArgb(0, accent.R, accent.G, accent.B), new Point(0, 0), new Point(0.6, 0.6));
+            glow.Freeze();
+            _glow.Background = glow;
+            _glow.BeginAnimation(UIElement.OpacityProperty, Anim(img == null ? 0.0 : 1.0, 400, null));
+        }
+
+        // Se anima solo si suena musica y la isla esta a la vista; a 15 cuadros para no gastar CPU.
+        private void UpdateEqualizer()
+        {
+            bool on = _snap.IsPlaying && !_autoHidden && !_userHidden && SystemParameters.ClientAreaAnimation;
+            _equalizer.Visibility = Show(_snap.IsPlaying);
+            if (on == _eqOn) return;
+            _eqOn = on;
+            for (int i = 0; i < _eq.Length; i++)
+            {
+                DoubleAnimation a = null;
+                if (on)
+                {
+                    a = Anim(1.0, 380 + i * 110, new SineEase { EasingMode = EasingMode.EaseInOut });
+                    a.From = 0.25;
+                    a.AutoReverse = true;
+                    a.RepeatBehavior = RepeatBehavior.Forever;
+                    Timeline.SetDesiredFrameRate(a, 15);
+                }
+                _eq[i].RenderTransform.BeginAnimation(ScaleTransform.ScaleYProperty, a);
+            }
         }
 
         private void ShowMedia(MediaSnapshot snap)
@@ -105,6 +149,7 @@ namespace CreaIsland.UI
             SetMediaVisible(snap.HasSession, false);
             ShowSeek(snap);
             RunLoop(snap, old);
+            UpdateEqualizer();
 
             bool sameTrack = snap.TrackKey == old.TrackKey;
             if (!sameTrack && old.HasSession && _loop != 0) SetLoop(0, true);
@@ -131,7 +176,7 @@ namespace CreaIsland.UI
                 _tray.SetTrack(null, null, false);
                 return;
             }
-            _btnPlay.Content = snap.IsPlaying ? "\u23F8" : "\u25B6";
+            _playIcon.Data = snap.IsPlaying ? Palette.PauseIcon : Palette.PlayIcon;
             _cTitle.Text = _dTitle.Text = snap.Title;
             _cArtist.Text = snap.Artist;
             _dSub.Text = snap.Album.Length > 0 ? snap.Artist + " \u2022 " + snap.Album : snap.Artist;
@@ -218,7 +263,8 @@ namespace CreaIsland.UI
             bool on = mode > 0;
             _btnLoop.Foreground = on ? Palette.LoopOn : Palette.LoopOff;
             _btnLoop.Background = on ? Palette.LoopOnBack : Brushes.Transparent;
-            _btnLoop.Content = mode == 3 ? "\U0001F501 \u221E" : on ? "\U0001F502 " + mode : "\U0001F501";
+            _loopCount.Text = mode == 3 ? "\u221E" : mode.ToString();
+            _loopCount.Visibility = Show(on);
             _btnLoop.ToolTip = "Bucle: " + (mode == 3 ? "Infinito" : mode == 2 ? "Repetir 2 veces" : on ? "Repetir 1 vez" : "Apagado");
         }
 

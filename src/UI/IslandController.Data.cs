@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using CreaIsland.Services;
 
@@ -13,10 +14,10 @@ namespace CreaIsland.UI
     /// <summary>Pinta sistema, cuotas de IA, Bluetooth y volumen.</summary>
     internal sealed partial class IslandController
     {
-        private TextBlock _cCpu, _cRam, _cGpu, _cFps, _sysTemps, _cGemPct, _cCldPct, _cBtPct, _btCountText, _volPct;
-        private FrameworkElement _fpsGroup, _aiPill, _gemGroup, _cldGroup, _aiSep, _aiGrid, _volOverlay, _btCard;
+        private TextBlock _cCpu, _cRam, _cGpu, _cFps, _network, _cpuNote, _ramNote, _gpuNote, _cGemPct, _cCldPct, _cBtPct, _btCountText, _volPct;
+        private FrameworkElement _fpsGroup, _aiPill, _gemGroup, _cldGroup, _aiSep, _aiGrid, _volOverlay, _btCard, _sysCard;
         private ColumnDefinition _gemCol, _aiGap, _cldCol;
-        private Border _sysCard, _btPill, _volBar;
+        private Border _btPill, _volBar;
         private Path _btIcon;
         private Panel _btList;
         private Gauge _gCpu, _gRam, _gGpu, _gGem, _gCld;
@@ -32,11 +33,17 @@ namespace CreaIsland.UI
             public FrameworkElement Track, Card;
             public Border Bar;
             public TextBlock Value, Title, Meta;
+            private double _to;
 
             public void Set(int? pct, string text, double fallbackWidth)
             {
                 double w = Track.ActualWidth > 20 ? Track.ActualWidth : fallbackWidth;
-                Bar.Width = pct == null ? 0 : Math.Round(w * pct.Value / 100.0);
+                double to = pct == null ? 0 : Math.Round(w * pct.Value / 100.0);
+                if (to != _to)
+                {
+                    _to = to;
+                    Bar.BeginAnimation(FrameworkElement.WidthProperty, Anim(to, 350, new CubicEase { EasingMode = EasingMode.EaseOut }));
+                }
                 Value.Text = text;
             }
         }
@@ -48,8 +55,11 @@ namespace CreaIsland.UI
             _cGpu = Find<TextBlock>("CompactGpuPct");
             _cFps = Find<TextBlock>("CompactFpsVal");
             _fpsGroup = Find<FrameworkElement>("CompactFpsGroup");
-            _sysTemps = Find<TextBlock>("DetailSystemTemps");
-            _sysCard = Find<Border>("DetailSystemCard");
+            _network = Find<TextBlock>("DetailNetwork");
+            _cpuNote = Find<TextBlock>("DetailCpuNote");
+            _ramNote = Find<TextBlock>("DetailRamNote");
+            _gpuNote = Find<TextBlock>("DetailGpuNote");
+            _sysCard = Find<FrameworkElement>("DetailSystemCard");
             _gCpu = SystemGauge("Cpu");
             _gRam = SystemGauge("Ram");
             _gGpu = SystemGauge("Gpu");
@@ -109,16 +119,23 @@ namespace CreaIsland.UI
             _fpsGroup.Visibility = Show(fps);
             if (fps) _cFps.Text = h.Fps + " FPS";
 
-            var parts = new List<string>();
-            if (fps) parts.Add(h.Fps + " FPS");
-            if (h.CpuTempC != null) parts.Add("CPU " + h.CpuTempC + "\u00B0C");
-            if (h.GpuTempC != null) parts.Add("GPU " + h.GpuTempC + "\u00B0C");
-            parts.Add("\u2193 " + Speed(h.NetDownBps) + " \u2191 " + Speed(h.NetUpBps));
-            _sysTemps.Text = string.Join(" \u00B7 ", parts);
+            // Avisos solo cuando importan: CPU saturada o RAM casi llena. La GPU al 100% es normal jugando.
+            _cCpu.Foreground = h.CpuPct >= 90 ? Palette.Amber : Palette.Text;
+            _cRam.Foreground = h.RamPct >= 90 ? Palette.Amber : Palette.Text;
+            ShowTemp(_cpuNote, h.CpuTempC);
+            ShowTemp(_gpuNote, h.GpuTempC);
+            _network.Text = (fps ? h.Fps + " FPS   \u00B7   " : "") + "\u2193 " + Speed(h.NetDownBps) + "   \u2191 " + Speed(h.NetUpBps);
 
             _gCpu.Set(h.CpuPct, PctText(h.CpuPct), 180);
             _gGpu.Set(h.GpuPct, PctText(h.GpuPct), 180);
-            _gRam.Set(h.RamPct, h.RamUsedGb == null ? "-- / -- GB" : string.Format(CultureInfo.InvariantCulture, "{0:0.0} / {1:0} GB", h.RamUsedGb, h.RamTotalGb), 180);
+            _gRam.Set(h.RamPct, PctText(h.RamPct), 180);
+            _ramNote.Text = h.RamUsedGb == null ? "" : string.Format(CultureInfo.InvariantCulture, "{0:0.0} / {1:0} GB", h.RamUsedGb, h.RamTotalGb);
+        }
+
+        private static void ShowTemp(TextBlock note, int? c)
+        {
+            note.Text = c == null ? "" : c + "\u00B0C";
+            note.Foreground = c >= 90 ? Palette.Red : c >= 80 ? Palette.Amber : Palette.Muted;
         }
 
         private static string PctText(int? v) { return v == null ? "--%" : v + "%"; }

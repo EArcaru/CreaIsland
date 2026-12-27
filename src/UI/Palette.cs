@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace CreaIsland.UI
 {
@@ -7,15 +9,56 @@ namespace CreaIsland.UI
     internal static class Palette
     {
         public static readonly Brush Normal = B("#D4D4D8"), NormalBorder = B("#18FFFFFF");
+        public static readonly Brush Text = B("#F8FAFC"), Muted = B("#A1A1AA");
         public static readonly Brush Amber = B("#F59E0B"), AmberBorder = B("#4DF59E0B");
         public static readonly Brush Red = B("#EF4444"), RedBorder = B("#4DEF4444");
-        public static readonly Brush Track = B("#27272A");
+        public static readonly Brush Track = B("#1FFFFFFF");
         public static readonly Brush LoopOff = B("#71717A"), LoopOn = B("#4B89FF"), LoopOnBack = B("#24008599");
         public static readonly FontFamily SmallFont = new FontFamily("Segoe UI Variable Small, Segoe UI");
         public static readonly Brush EnergyHigh = CreateEnergy();
 
         /// <summary>Barras de cuota: verde &gt;30%, ambar 15-30%, rojo &lt;15%.</summary>
         public static Brush Energy(int remaining) { return remaining < 15 ? Red : remaining <= 30 ? Amber : EnergyHigh; }
+
+        public static readonly Geometry PlayIcon = G("M 0,0 L 10,6 L 0,12 Z"), PauseIcon = G("M 0,0 L 3.5,0 L 3.5,12 L 0,12 Z M 6.5,0 L 10,0 L 10,12 L 6.5,12 Z");
+        private static readonly Color DefaultAccent = Color.FromRgb(0xE4, 0xE4, 0xE7);
+
+        /// <summary>Color dominante de la caratula, aclarado para que se lea sobre negro. Gris claro si no hay color.</summary>
+        public static Color Accent(BitmapSource image)
+        {
+            if (image == null) return DefaultAccent;
+            var src = new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
+            int stride = src.PixelWidth * 4;
+            var px = new byte[stride * src.PixelHeight];
+            src.CopyPixels(px, stride, 0);
+            return Accent(px);
+        }
+
+        internal static Color Accent(byte[] bgra)
+        {
+            double r = 0, g = 0, b = 0, total = 0;
+            for (int i = 0; i + 3 < bgra.Length; i += 16) // uno de cada 4 pixeles basta
+            {
+                double max = Math.Max(bgra[i], Math.Max(bgra[i + 1], bgra[i + 2]));
+                double min = Math.Min(bgra[i], Math.Min(bgra[i + 1], bgra[i + 2]));
+                double w = (max - min) * (max - min) * bgra[i + 3]; // manda lo saturado, no el fondo gris
+                b += bgra[i] * w; g += bgra[i + 1] * w; r += bgra[i + 2] * w; total += w;
+            }
+            if (total < 200.0 * 255 * (bgra.Length / 16)) return DefaultAccent; // practicamente en blanco y negro
+            r /= total; g /= total; b /= total;
+            double scale = 235.0 / Math.Max(1, Math.Max(r, Math.Max(g, b)));
+            r *= scale; g *= scale; b *= scale;
+            double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            double mix = lum >= 130 ? 0 : (130 - lum) / (255 - lum);
+            return Color.FromRgb((byte)(r + (255 - r) * mix), (byte)(g + (255 - g) * mix), (byte)(b + (255 - b) * mix));
+        }
+
+        private static Geometry G(string data)
+        {
+            Geometry g = Geometry.Parse(data);
+            g.Freeze();
+            return g;
+        }
 
         internal sealed class Platform
         {
@@ -53,9 +96,7 @@ namespace CreaIsland.UI
 
         private static Platform P(string back, string border, string fore, string icon)
         {
-            Geometry g = Geometry.Parse(icon);
-            g.Freeze();
-            return new Platform { Back = B(back), Border = B(border), Fore = B(fore), Icon = g };
+            return new Platform { Back = B(back), Border = B(border), Fore = B(fore), Icon = G(icon) };
         }
 
         private static Brush CreateEnergy()

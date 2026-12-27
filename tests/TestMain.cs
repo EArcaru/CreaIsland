@@ -113,6 +113,16 @@ namespace CreaIsland.Tests
             TestMain.Eq(63, TrayMenu.Truncate(new string('a', 90), 63).Length, "Limite del tooltip");
         }
 
+        public static void AccentColor()
+        {
+            var gray = Enumerable.Repeat((byte)120, 4096).ToArray();
+            TestMain.Eq(Color.FromRgb(0xE4, 0xE4, 0xE7), Palette.Accent(gray), "Caratula gris: acento neutro");
+            var red = new byte[4096];
+            for (int i = 0; i < red.Length; i += 4) { red[i + 2] = 90; red[i + 3] = 255; }
+            Color c = Palette.Accent(red);
+            TestMain.Eq(true, c.R > c.G && c.R >= 200, "Caratula roja oscura: acento rojo legible");
+        }
+
         public static void ArtQueries()
         {
             var q = AlbumArt.Queries(new MediaSnapshot { Source = "Spotify", Artist = "Queen", Title = "Radio Ga Ga (Official Video)" });

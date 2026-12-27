@@ -27,7 +27,8 @@ namespace CreaIsland.UI
         private readonly Window _window;
         private readonly Border _pill;
         private readonly ScaleTransform _rootScale, _pillScale;
-        private readonly FrameworkElement _detail;
+        private readonly FrameworkElement _detail, _compactRow;
+        private readonly Border _glow;
         private readonly TrayMenu _tray = new TrayMenu();
         private readonly MenuItem _ctxAlwaysVisible;
         private readonly HardwareMonitor _hardware = new HardwareMonitor();
@@ -40,7 +41,7 @@ namespace CreaIsland.UI
         private bool _fullscreenBelow;
         private Task _hwTask = Task.FromResult(0);
         private bool _expanded, _autoHidden, _hoverRevealed, _userHidden, _userDragged, _disposed;
-        private bool _hwBusy, _btBusy, _aiBusy, _tintBusy;
+        private bool _fitted, _hwBusy, _btBusy, _aiBusy, _tintBusy;
         private double _restTop = 8.0, _hideTop = -24.0, _expandedHeight = 136.0;
 
         public IslandController(IMediaService media)
@@ -52,6 +53,8 @@ namespace CreaIsland.UI
             _rootScale = Find<ScaleTransform>("RootScale");
             _pillScale = Find<ScaleTransform>("PillScale");
             _detail = Find<FrameworkElement>("DetailPanel");
+            _compactRow = Find<FrameworkElement>("CompactRow");
+            _glow = Find<Border>("AccentGlow");
             FindDataControls();
 
             _collapseTimer = Timer(320, Collapse);
@@ -119,6 +122,13 @@ namespace CreaIsland.UI
             _window.Closed += (s, e) => Exit();
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
 
+            // Capsula al estar compacta, tarjeta redondeada al expandirse.
+            _pill.SizeChanged += (s, e) =>
+            {
+                double r = Math.Min(22.0, e.NewSize.Height / 2.0);
+                _pill.CornerRadius = new CornerRadius(r);
+                _glow.CornerRadius = new CornerRadius(Math.Max(0, r - 1));
+            };
             _pill.MouseEnter += (s, e) => Expand();
             _pill.MouseLeave += (s, e) => _collapseTimer.Start();
             _pill.MouseLeftButtonDown += (s, e) =>
@@ -202,6 +212,7 @@ namespace CreaIsland.UI
             if (_userHidden) _window.Hide();
             else _window.Show(); // AutoHideTick decide si asoma: nunca encima de un juego
             _tray.SetHidden(_userHidden);
+            UpdateEqualizer();
         }
 
         // ------------------------------------------------------------ Expandir / contraer
@@ -214,7 +225,9 @@ namespace CreaIsland.UI
             _detail.Visibility = Visibility.Visible;
             // Las barras miden su ancho real recien cuando el panel ya tiene layout.
             _window.Dispatcher.BeginInvoke(new Action(() => { ShowAi(); ShowHardware(); }), DispatcherPriority.Loaded);
-            _pill.BeginAnimation(FrameworkElement.HeightProperty, Anim(_expandedHeight, 180, new CubicEase { EasingMode = EasingMode.EaseOut }));
+            _fitted = false;
+            FitExpanded();
+            _detail.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(220))));
         }
 
         private void Collapse()
@@ -227,21 +240,23 @@ namespace CreaIsland.UI
             _pill.BeginAnimation(FrameworkElement.HeightProperty, a);
         }
 
+        /// <summary>El panel iguala el ancho de la fila compacta y el alto sale del contenido real.</summary>
         private void UpdateExpandedHeight()
         {
-            double h = 136.0;
-            if (_mediaSection.Visibility == Visibility.Visible)
-            {
-                h += 40.0;
-                if (_seekRow.Visibility == Visibility.Visible) h += 18.0;
-            }
-            if (_aiGrid.Visibility == Visibility.Visible) h += 66.0;
-            if (_btCount > 0) h += 36.0 + _btCount * 19.0;
-            if (h == _expandedHeight) return;
-            _expandedHeight = h;
             if (!_expanded) return;
-            _pill.BeginAnimation(FrameworkElement.HeightProperty, null);
-            _pill.Height = h;
+            _window.Dispatcher.BeginInvoke(new Action(FitExpanded), DispatcherPriority.Loaded);
+        }
+
+        private void FitExpanded()
+        {
+            if (!_expanded) return;
+            _detail.Width = Math.Max(380.0, Math.Round(_compactRow.DesiredSize.Width) - 20.0);
+            _detail.UpdateLayout();
+            double h = Math.Ceiling(CollapsedHeight + _detail.DesiredSize.Height);
+            if (h == _expandedHeight && _fitted) return;
+            _expandedHeight = h;
+            _fitted = true;
+            _pill.BeginAnimation(FrameworkElement.HeightProperty, Anim(h, 240, new CubicEase { EasingMode = EasingMode.EaseOut }));
         }
 
         // ------------------------------------------------------------ Ocultado inteligente
@@ -320,6 +335,7 @@ namespace CreaIsland.UI
             _autoHidden = hide;
             _window.IsHitTestVisible = !hide;
             IslandWin32.SetClickThrough(_hwnd, hide);
+            UpdateEqualizer();
             if (hide)
             {
                 Collapse();

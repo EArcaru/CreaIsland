@@ -6,7 +6,7 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>CreaIsland</AssemblyName>
     <RootNamespace>CreaIsland</RootNamespace>
-    <Version>2.0.0</Version>
+    <Version>2.1.0</Version>
     <Product>CreaIsland</Product>
     <AssemblyTitle>CreaIsland Dynamic Island</AssemblyTitle>
     <LangVersion>latest</LangVersion>
