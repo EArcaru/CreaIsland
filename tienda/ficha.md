@@ -41,7 +41,7 @@ CreaIsland is an independent project, not affiliated with Anthropic, Google, Spo
 CreaIsland is a classic desktop app (WPF, .NET Framework 4.8). It needs full trust to draw an always-on-top window over the desktop, detect full-screen apps in order to hide itself, and read system usage (CPU, RAM, GPU, network) and Bluetooth battery levels through Win32 APIs. It runs without administrator rights.
 
 ## Notas para la certificación (para Microsoft)
-The island appears at the top center of the primary screen when the app starts. Hover over it to expand the panel; right-click it or its tray icon for options. Play music in any player to see the controls.
+The island appears at the top center of the primary screen when the app starts. It hides by itself while another window covers the top edge of the screen: minimize or move that window, or touch the top edge with the mouse, to see it. Hover over it to expand the panel; right-click it or its tray icon for options. Play music in any player to see the controls.
 
 Optional: the tray option "Show FPS in games..." asks for administrator permission once, only to add the current user to the built-in Windows group "Performance Log Users", which Windows requires to read frame events (ETW). The app itself never runs elevated, installs no drivers or services, and works fully without this option.
 

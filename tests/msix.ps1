@@ -19,12 +19,17 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
 # CaptureBlt: sin el, las ventanas con transparencia como la isla no salen
-$modo = [Drawing.CopyPixelOperation]([int][Drawing.CopyPixelOperation]::SourceCopy -bor [int][Drawing.CopyPixelOperation]::CaptureBlt)
-foreach ($s in 5, 20) {
-    Start-Sleep $(if ($s -eq 5) { 5 } else { 15 })
-    [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size, $modo)
-    $bmp.Save("$Out\msix-pantalla-$s.png")
-}
+Add-Type -Namespace Gdi -Name Win -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
+[DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
+[DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, uint op);
+'@
+(New-Object -ComObject Shell.Application).MinimizeAll() # la isla se esconde si una ventana ocupa la franja superior
+Start-Sleep 20
+$g = [Drawing.Graphics]::FromImage($bmp); $to = $g.GetHdc(); $from = [Gdi.Win]::GetDC([IntPtr]::Zero)
+[void][Gdi.Win]::BitBlt($to, 0, 0, $b.Width, $b.Height, $from, 0, 0, 0x40CC0020)
+$g.ReleaseHdc($to); [void][Gdi.Win]::ReleaseDC([IntPtr]::Zero, $from)
+$bmp.Save("$Out\msix-pantalla.png")
 $p = @(Get-Process CreaIsland -ErrorAction SilentlyContinue)
 Check ($p.Count -eq 1 -and $p[0].Path -like '*WindowsApps*') "Queda abierta desde el paquete"
 $data = "$env:LOCALAPPDATA\Packages\$($pkg.PackageFamilyName)\LocalCache\Local\CreaIsland"
