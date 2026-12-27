@@ -7,3 +7,4 @@ config.json
 # Compilacion C#
 bin/
 obj/
+salida/

@@ -10,8 +10,16 @@ namespace CreaIsland
     internal static class Program
     {
         [STAThread]
-        private static int Main()
+        private static int Main(string[] args)
         {
+            // Lo usa el instalador, sin elevar, para guardar la eleccion en el perfil del usuario.
+            if (args.Length == 1 && args[0].StartsWith("--caratulas="))
+            {
+                Config cfg = Config.Load();
+                cfg.OnlineArt = args[0] == "--caratulas=si";
+                cfg.Save();
+                return 0;
+            }
             bool createdNew;
             // Mismo nombre que la version PowerShell: nunca conviven las dos.
             using (var mutex = new Mutex(true, @"Local\CustomAIMonitorDynamicIsland", out createdNew))

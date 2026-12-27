@@ -6,7 +6,11 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>CreaIsland</AssemblyName>
     <RootNamespace>CreaIsland</RootNamespace>
-    <Version>2.5.0</Version>
+    <Version>2.6.0</Version>
+    <Company>EArcaru</Company>
+    <Copyright>Copyright (c) 2026 EArcaru</Copyright>
+    <Description>CreaIsland</Description>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>CreaIsland</Product>
     <AssemblyTitle>CreaIsland Dynamic Island</AssemblyTitle>
     <LangVersion>latest</LangVersion>

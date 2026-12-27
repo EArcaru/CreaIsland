@@ -31,6 +31,12 @@ function Stop-CreaIsland {
 function Remove-Admin {
     Stop-CreaIsland
     if (Test-Task) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
+    # Instalada con CreaIsland-Setup.exe: su desinstalador tambien la quita de Aplicaciones instaladas.
+    $setup = Join-Path $AdminDest 'unins000.exe'
+    if (Test-Path $setup) {
+        Start-Process -FilePath $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+        for ($i = 0; $i -lt 30 -and (Test-Path $setup); $i++) { Start-Sleep -Seconds 1 }
+    }
     if (Test-Path $AdminDest) { Remove-Item -Path $AdminDest -Recurse -Force }
 }
 

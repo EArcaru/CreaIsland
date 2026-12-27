@@ -1,0 +1,29 @@
+﻿POLÍTICA DE PRIVACIDAD DE CREAISLAND
+
+CreaIsland no tiene servidores propios, anuncios ni estadísticas de uso. Su autor no recibe ningún dato tuyo.
+
+Solo se conecta a internet en estos casos:
+
+1. CARÁTULAS (se puede desactivar)
+Si una app de música no entrega la carátula de una canción, se envían el artista y el título a la búsqueda de iTunes (itunes.apple.com, de Apple). Nunca se envían títulos de videos del navegador. Puedes desactivarlo durante la instalación o después en la bandeja: "Caratulas de internet".
+
+2. USO DE CLAUDE (solo si usas Claude)
+Con Claude abierto y la sesión iniciada en Claude Code, CreaIsland le pide a Claude Code tu porcentaje de uso. Si no lo obtiene, lo consulta en api.anthropic.com con esa misma sesión. Para no usarlo, no inicies sesión en Claude Code o ciérrala con: claude auth logout
+
+3. USO DE GEMINI (solo si usas Antigravity o Gemini CLI)
+Con Antigravity abierto, el uso se pide a la propia app dentro de tu equipo o, con la sesión de Gemini CLI, a cloudcode-pa.googleapis.com, de Google. Para no usarlo, cierra la sesión de Gemini CLI.
+
+4. COMPONENTES OPCIONALES
+Si aceptas instalar PawnIO o Claude Code, Windows los descarga con winget.
+
+Tus credenciales nunca se guardan ni se envían a nadie más que al servicio que las emitió.
+
+EN TU EQUIPO
+Tus preferencias y los registros de errores se guardan en %LOCALAPPDATA%\CreaIsland. No salen de tu equipo y se borran al desinstalar.
+
+CAMBIOS QUE HACE EL INSTALADOR
+- Copia la app en Archivos de programa.
+- Crea una tarea programada que la abre con tu sesión y con permisos de administrador, necesarios para leer temperaturas y FPS.
+- Si lo eliges, instala PawnIO, un controlador firmado para leer la temperatura de la CPU.
+
+Políticas de los servicios: apple.com/legal/privacy, anthropic.com/legal/privacy y policies.google.com/privacy

@@ -21,26 +21,34 @@ CreaIsland intenta leer la temperatura del CPU automáticamente en 3 niveles sin
 Si el equipo no expone ningún sensor de CPU, CreaIsland oculta silenciosamente el dato de CPU y muestra únicamente GPU y velocidad de red.
 
 ## Instalación
-1. Descarga o clona este repositorio:
-   ```bat
-   git clone https://github.com/EArcaru/CreaIsland.git
-   ```
-2. Ejecuta `Instalar.bat` (auto-elevación UAC opcional para temperatura de CPU y ETW; cuenta con respaldo en modo usuario normal).
-   - **Con administrador:** instala en `C:\Program Files\CreaIsland` y registra la tarea `CustomAIMonitorDynamicIsland`, que la inicia con tu sesión. La app arranca elevada para leer sensores, por eso vive en una carpeta que solo un administrador puede modificar.
-   - **Sin administrador:** instala en `%LOCALAPPDATA%\Programs\CreaIsland` con un acceso directo de inicio (sin temperatura de CPU por driver ni FPS por ETW).
-   - Si tenías la versión PowerShell, la reemplaza y conserva tus preferencias.
+Descarga `CreaIsland-Setup.exe` de [Releases](https://github.com/EArcaru/CreaIsland/releases), ábrelo y sigue los pasos. Necesita permisos de administrador: la app se abre elevada para leer sensores, y por eso se instala en `C:\Program Files\CreaIsland`, que solo un administrador puede modificar.
+
+Mientras no esté firmado, Windows puede mostrar un aviso azul de SmartScreen: **Más información → Ejecutar de todas formas**. Cada versión publica el SHA-256 del instalador para comprobar la descarga.
+
+**Desde el código:** clona el repositorio y ejecuta `Instalar.bat`. Si no aceptas el permiso de administrador, se instala en `%LOCALAPPDATA%\Programs\CreaIsland`, sin temperatura de CPU por driver ni FPS.
+
+Ambas opciones reemplazan la versión anterior y conservan tus preferencias.
 
 Las preferencias y los registros (`startup.log`, `last_error.log`) están en `%LOCALAPPDATA%\CreaIsland`.
 
 ## Privacidad
+Política completa: [PRIVACIDAD.txt](PRIVACIDAD.txt). En resumen:
 - Los tokens de Gemini y Claude solo se leen del equipo y se envían a su propio servicio para consultar la cuota.
 - El uso de Claude en vivo necesita iniciar sesión una vez en Claude Code (bandeja: **Conectar uso de Claude en vivo**). Es opcional: sin Claude abierto, su tarjeta no aparece. La isla pregunta el uso con `claude -p "/usage"`, que no gasta cuota, y solo si eso no da el dato lo consulta directamente con esa sesión. Siempre se ejecuta sin permisos de administrador.
 - Si una canción no trae carátula, se busca por artista y título en iTunes. Solo se hace con apps de música, nunca con videos del navegador, y se puede desactivar en la bandeja: **Caratulas de internet**.
 
 ## Desarrollo
 - `src/`: código de la app. `src/UI/Island.xaml` es la interfaz.
+- `tools/crear-instalador.ps1`: crea `CreaIsland-Setup.exe` en la carpeta `salida`.
+- Cada cambio se compila y prueba en Windows con GitHub Actions. Una etiqueta como `v2.6.0` prepara un borrador de Release con ese instalador.
 - `Compilar.bat`: compila y actualiza `app\CreaIsland.exe` (requiere el SDK de .NET 8 o posterior).
 - `dotnet run --project tests`: ejecuta las comprobaciones en Windows (abre unas ventanas de prueba unos segundos).
 
 ## Desinstalación
-Ejecuta `Desinstalar.bat`. Pide administrador si hace falta, quita la tarea, los archivos y las preferencias, y avisa si algo no se pudo borrar. El driver PawnIO se conserva porque otras apps pueden usarlo.
+Desde **Configuración → Aplicaciones instaladas → CreaIsland**, o con `Desinstalar.bat` si instalaste desde el código. Pide administrador si hace falta, quita la tarea, los archivos y las preferencias, y avisa si algo no se pudo borrar. El driver PawnIO se conserva porque otras apps pueden usarlo.
+
+## Code signing policy
+CreaIsland todavía no está firmada. La política completa está en [FIRMA.md](FIRMA.md).
+
+## Licencia
+[MIT](LICENSE). Los componentes de terceros están en [AVISOS-TERCEROS.md](AVISOS-TERCEROS.md).

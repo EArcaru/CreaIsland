@@ -4,7 +4,9 @@
 param(
     [switch]$NoElevate,
     [switch]$Elevated,
-    [string]$UserSid = ''
+    [string]$UserSid = '',
+    [switch]$Setup, # lo llama CreaIsland-Setup.exe, que ya copio los archivos
+    [switch]$PawnIO
 )
 $ErrorActionPreference = 'Stop'
 $TaskName = 'CustomAIMonitorDynamicIsland'
@@ -32,11 +34,7 @@ function Copy-App([string]$Dest) {
     Get-ChildItem -Path $Dest -Recurse -File | Unblock-File
 }
 
-function Install-Elevated {
-    Stop-CreaIsland
-    $dest = Join-Path $env:ProgramFiles 'CreaIsland'
-    Copy-App $dest
-
+function Install-PawnIO {
     if (-not (Get-Service -Name 'PawnIO' -ErrorAction SilentlyContinue)) {
         if (Get-Command winget -ErrorAction SilentlyContinue) {
             Write-Host 'Instalando driver firmado PawnIO (temperatura de CPU)...'
@@ -44,7 +42,9 @@ function Install-Elevated {
             if ($LASTEXITCODE -eq 0) { Write-Host '[OK] PawnIO instalado.' } else { Write-Host '[INFO] PawnIO no se pudo instalar (opcional).' }
         } else { Write-Host '[INFO] winget no disponible: PawnIO queda sin instalar (opcional).' }
     }
+}
 
+function Register-App([string]$dest) {
     # La tarea es del usuario que inicio la instalacion, aunque el UAC lo aceptara otra cuenta.
     $user = (New-Object Security.Principal.SecurityIdentifier($UserSid)).Translate([Security.Principal.NTAccount]).Value
     $task = @{
@@ -58,6 +58,22 @@ function Install-Elevated {
     Register-ScheduledTask @task -Force | Out-Null
     Start-ScheduledTask -TaskName $TaskName
     Write-Host "[OK] Instalado en $dest (inicio automatico para $user)."
+}
+
+function Install-Elevated {
+    Stop-CreaIsland
+    $dest = Join-Path $env:ProgramFiles 'CreaIsland'
+    Copy-App $dest
+    Install-PawnIO
+    Register-App $dest
+}
+
+# Quien usa el escritorio, aunque el UAC lo aceptara otra cuenta.
+function Get-DesktopUserSid {
+    $session = (Get-Process -Id $PID).SessionId
+    $shell = Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$session" | Select-Object -First 1
+    if ($shell) { $sid = (Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid).Sid }
+    if ($sid) { $sid } else { $identity.User.Value }
 }
 
 function Install-User {
@@ -86,6 +102,16 @@ function Remove-Legacy {
 }
 
 try {
+    if ($Setup) {
+        Stop-CreaIsland
+        if ($PawnIO) { Install-PawnIO }
+        $UserSid = Get-DesktopUserSid
+        Register-App $Root
+        Remove-Item -Path $Shortcut -Force -ErrorAction SilentlyContinue
+        if (Test-Path (Join-Path $UserDest 'CreaIsland.exe')) { Remove-Item -Path $UserDest -Recurse -Force -ErrorAction SilentlyContinue }
+        Remove-Legacy
+        exit 0
+    }
     if (-not (Test-Path $Exe)) { throw "No se encontro $Exe. Descarga el repositorio completo o ejecuta Compilar.bat." }
 
     if ($isAdmin) {
