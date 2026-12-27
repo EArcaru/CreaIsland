@@ -30,4 +30,7 @@ CHANGES MADE BY SETUP
 - If you choose so, creates a desktop icon.
 - If you choose so, installs PawnIO, a signed driver used to read the CPU temperature.
 
+MICROSOFT STORE VERSION
+It does not use administrator permissions or install PawnIO. If you turn on "Show FPS in games", permission is requested once to add your user to the Windows group "Performance Log Users". That change remains after uninstalling.
+
 Service policies: apple.com/legal/privacy, anthropic.com/legal/privacy and policies.google.com/privacy

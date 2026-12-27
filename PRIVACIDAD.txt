@@ -30,4 +30,7 @@ CAMBIOS QUE HACE EL INSTALADOR
 - Si lo eliges, crea un icono en el escritorio.
 - Si lo eliges, instala PawnIO, un controlador firmado para leer la temperatura de la CPU.
 
+VERSIÓN DE MICROSOFT STORE
+No usa permisos de administrador ni instala PawnIO. Si activas "Mostrar FPS en juegos", se pide permiso una vez para agregar tu usuario al grupo de Windows "Usuarios del registro de rendimiento". Ese cambio se mantiene al desinstalar.
+
 Políticas de los servicios: apple.com/legal/privacy, anthropic.com/legal/privacy y policies.google.com/privacy
