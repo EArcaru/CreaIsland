@@ -44,6 +44,18 @@ namespace CreaIsland.Tests
                 CreaIsland.Native.UserProcess.OpenUrl(args[1]);
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "etw") // FPS por ETW con los permisos de quien lo ejecuta
+            {
+                for (int i = 0; i < 6; i++)
+                {
+                    var fps = CreaIsland.Native.EtwFpsMonitor.ReadAllPidFps();
+                    if (i > 0) Console.WriteLine(string.Join(" ", fps.Select(kv => kv.Key + ":" + kv.Value)));
+                    System.Threading.Thread.Sleep(1000);
+                }
+                Console.WriteLine(CreaIsland.Native.EtwFpsMonitor.GetDiagSummary());
+                CreaIsland.Native.EtwFpsMonitor.Stop();
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "vivo") return Demo.Live(int.Parse(args[1]));
             if (args.Length == 2 && args[0] == "demo") return Demo.Run(args[1]);
             foreach (MethodInfo m in typeof(Checks).GetMethods(BindingFlags.Static | BindingFlags.Public))
