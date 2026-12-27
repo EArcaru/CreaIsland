@@ -69,6 +69,52 @@ Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /F /TN {#TaskName}"; Flags:
 Type: filesandordirs; Name: "{localappdata}\CreaIsland"
 
 [Code]
+var
+  Installed: String; // version ya instalada, vacia si no hay
+
+// La busca en el propio .exe: sirve igual si se instalo con Setup o con Instalar.bat.
+function FindInstalled(var Packed: Int64): Boolean;
+var
+  Path: String;
+begin
+  Path := ExpandConstant('{autopf}\CreaIsland\CreaIsland.exe');
+  if not FileExists(Path) then Path := ExpandConstant('{localappdata}\Programs\CreaIsland\CreaIsland.exe');
+  Result := GetPackedVersion(Path, Packed) and GetVersionNumbersString(Path, Installed);
+  if Result then Installed := Copy(Installed, 1, RPos('.', Installed) - 1);
+end;
+
+function InitializeSetup: Boolean;
+var
+  Old, New: Int64;
+  Order: Integer;
+begin
+  Result := True;
+  if not FindInstalled(Old) then exit;
+  StrToVersion('{#FullVersion}', New);
+  Order := ComparePackedVersion(Old, New);
+  if Order > 0 then begin
+    SuppressibleMsgBox('Ya tienes CreaIsland ' + Installed + ', que es más nueva que la {#Version} de este instalador.' + #13#10#13#10 +
+      'No se cambió nada. Si quieres volver a la {#Version}, desinstala antes la actual.', mbInformation, MB_OK, IDOK);
+    Result := False;
+  end else if Order = 0 then
+    Result := SuppressibleMsgBox('CreaIsland {#Version} ya está instalada.' + #13#10#13#10 +
+      '¿Quieres repararla? Se vuelven a copiar los archivos y se conservan tus preferencias.', mbConfirmation, MB_YESNO, IDYES) = IDYES;
+end;
+
+procedure InitializeWizard;
+begin
+  if Installed = '' then exit;
+  if Installed = '{#Version}' then begin
+    WizardForm.WelcomeLabel1.Caption := 'Reparar CreaIsland {#Version}';
+    WizardForm.WelcomeLabel2.Caption := 'Se volverán a copiar los archivos de la app.';
+  end else begin
+    WizardForm.WelcomeLabel1.Caption := 'Actualizar CreaIsland';
+    WizardForm.WelcomeLabel2.Caption := 'Tienes la versión ' + Installed + '. Se actualizará a la {#Version}.';
+  end;
+  WizardForm.WelcomeLabel2.Caption := WizardForm.WelcomeLabel2.Caption + #13#10#13#10 +
+    'Tus preferencias se conservan. Si la isla está abierta, se cerrará y volverá a abrirse sola.' + #13#10#13#10 + 'Haz clic en Siguiente para continuar.';
+end;
+
 function PawnIOInstalled: Boolean;
 begin
   Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\PawnIO');

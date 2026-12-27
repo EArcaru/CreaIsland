@@ -36,7 +36,14 @@ jobs:
           exit $LASTEXITCODE
       - name: Instalar, actualizar y desinstalar
         shell: powershell
-        run: ./tests/instalador.ps1 -Setup salida/CreaIsland-Setup.exe
+        run: |
+          foreach ($v in '2.0.0', '99.0.0') {
+            dotnet build src -c Release -p:Version=$v -o salida/v$v
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            ./salida/inno/tools/ISCC.exe /Qp "/DExe=$PWD\salida\v$v\CreaIsland.exe" "/O$PWD\salida" "/FSetup-$v" instalador/CreaIsland.iss
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          ./tests/instalador.ps1 -Setup salida/CreaIsland-Setup.exe -Older salida/Setup-2.0.0.exe -Newer salida/Setup-99.0.0.exe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
