@@ -15,14 +15,18 @@ Add-AppxPackage "$Out\prueba.msix"
 $pkg = Get-AppxPackage $xml.Package.Identity.Name
 Check ($null -ne $pkg) "Se instala: $($pkg.PackageFullName)"
 Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!CreaIsland"
-Start-Sleep 20
-$p = @(Get-Process CreaIsland -ErrorAction SilentlyContinue)
-Check ($p.Count -eq 1 -and $p[0].Path -like '*WindowsApps*') "Queda abierta desde el paquete"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
-[Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
-$bmp.Save("$Out\msix-pantalla.png")
+# CaptureBlt: sin el, las ventanas con transparencia como la isla no salen
+$modo = [Drawing.CopyPixelOperation]([int][Drawing.CopyPixelOperation]::SourceCopy -bor [int][Drawing.CopyPixelOperation]::CaptureBlt)
+foreach ($s in 5, 20) {
+    Start-Sleep $(if ($s -eq 5) { 5 } else { 15 })
+    [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size, $modo)
+    $bmp.Save("$Out\msix-pantalla-$s.png")
+}
+$p = @(Get-Process CreaIsland -ErrorAction SilentlyContinue)
+Check ($p.Count -eq 1 -and $p[0].Path -like '*WindowsApps*') "Queda abierta desde el paquete"
 $data = "$env:LOCALAPPDATA\Packages\$($pkg.PackageFamilyName)\LocalCache\Local\CreaIsland"
 Check (Test-Path "$data\startup.log") 'Guarda sus datos dentro del paquete'
 if (Test-Path "$data\startup.log") { Copy-Item "$data\startup.log" "$Out\msix-startup.log"; Get-Content "$data\startup.log" }
