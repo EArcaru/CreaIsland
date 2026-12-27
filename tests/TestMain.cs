@@ -21,6 +21,7 @@ namespace CreaIsland.Tests
         private static int Main(string[] args)
         {
             if (args.Length == 7 && args[0] == "ventana") return FullscreenChecks.Window(args);
+            if (args.Length == 2 && args[0] == "vivo") return Demo.Live(int.Parse(args[1]));
             if (args.Length == 2 && args[0] == "demo") return Demo.Run(args[1]);
             foreach (MethodInfo m in typeof(Checks).GetMethods(BindingFlags.Static | BindingFlags.Public))
             {
@@ -48,13 +49,14 @@ namespace CreaIsland.Tests
         private static readonly DateTimeOffset Now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
         private static QuotaState Claude(AiQuotaReader.ClaudeReading r) { var q = new QuotaState(); if (r != null) r.ApplyTo(q, Now); return q; }
+        private static string Rows(QuotaState q) { return string.Join("; ", q.Windows.Select(w => w.Label + " " + (w.Pct == null ? "--" : w.Pct + "") + (w.Reset.Length > 0 ? " " + w.Reset : ""))); }
         private static QuotaState Usage(string json) { return Claude(AiQuotaReader.ParseClaudeUsage(Json.Parse(json), Now)); }
 
         public static void ClaudeUsage()
         {
             var q = Usage("{\"five_hour\":{\"utilization\":13.0,\"resets_at\":\"2026-01-01T16:10:00Z\"},\"seven_day\":{\"utilization\":80}}");
             TestMain.Eq(87, q.Percent, "Claude usa la ventana de 5h");
-            TestMain.Eq(true, q.Detail.StartsWith("5h: 87%") && q.Detail.EndsWith("7d: 20%"), "Detalle de Claude");
+            TestMain.Eq(true, Rows(q).StartsWith("5h 87") && Rows(q).EndsWith("7d 20"), "Dos ventanas de uso: 5h primero");
             TestMain.Eq(false, q.Stale, "Dato en vivo");
             TestMain.Eq(99, Usage("{\"five_hour\":{\"utilization\":1.0}}").Percent, "1% usado deja 99%");
             TestMain.Eq(100, Usage("{\"five_hour\":{\"utilization\":0.4}}").Percent, "0.4% usado");
@@ -67,10 +69,10 @@ namespace CreaIsland.Tests
             Func<string, QuotaState> read = samples => Claude(AiQuotaReader.ParseClaudeHistory(Json.Parse("{\"samples\":[" + samples + "]}")));
             TestMain.Eq(75, read(sample(300, 10) + "," + sample(5, 25) + "," + sample(60, 1)).Percent, "Historial: usa la muestra mas reciente");
             QuotaState old = read(sample(120, 0));
-            TestMain.Eq(true, old.Stale && old.Detail.EndsWith("Dato de hace 2 h"), "Dato viejo queda avisado");
+            TestMain.Eq(true, old.Stale && old.Note == "hace 2 h", "Dato viejo queda avisado");
             old = read(sample(600, 0));
             TestMain.Eq(null, old.Percent, "Tras 5h no inventa 100%");
-            TestMain.Eq(true, old.Detail.StartsWith("7d: 89%"), "La semana sigue siendo valida");
+            TestMain.Eq("5h --; 7d 89", Rows(old), "5h sin dato vigente; la semana sigue valida");
             TestMain.Eq(Now, AiQuotaReader.ParseClaudeHistory(Json.Parse("{\"samples\":[{\"t\":" + Now.ToUnixTimeSeconds() + ",\"u\":{\"fh\":1}}]}")).At, "Epoch en segundos");
             TestMain.Eq(Now, AiQuotaReader.ParseClaudeHistory(Json.Parse("{\"samples\":[{\"t\":\"2026-01-01T12:00:00Z\",\"u\":{\"fh\":1}}]}")).At, "Fecha ISO");
         }
@@ -95,7 +97,7 @@ namespace CreaIsland.Tests
             var a = Apply(AiQuotaReader.ParseAntigravitySummary(Json.Parse("{\"response\":{\"groups\":[{\"displayName\":\"Gemini\",\"buckets\":[{\"window\":\"weekly\",\"remaining\":{\"remainingFraction\":0.4}},{\"window\":\"5h\",\"remaining\":{\"remainingFraction\":0.9}}]},{\"displayName\":\"Otro\",\"buckets\":[{\"window\":\"5h\",\"remainingFraction\":0.1}]}]}}")));
             TestMain.Eq(90, a.Percent, "Antigravity 5h");
             var m = Apply(AiQuotaReader.ParseAntigravityModels(Json.Parse("{\"clientModelConfigs\":[{\"label\":\"Gemini 3 Pro\",\"quotaInfo\":{\"remainingFraction\":0.5}},{\"label\":\"Gemini 3 Flash Lite\",\"quotaInfo\":{\"remainingFraction\":0.01}},{\"label\":\"Gemini 3 Flash\",\"quotaInfo\":{\"remainingFraction\":0.8}}]}")));
-            TestMain.Eq("Pro: 50%\nFlash: 80%", m.Detail, "Modelos Antigravity");
+            TestMain.Eq("Pro 50; Flash 80", Rows(m), "Modelos Antigravity");
             var c = Apply(AiQuotaReader.ParseGeminiCli(Json.Parse("{\"buckets\":[{\"modelId\":\"gemini-pro\",\"remainingFraction\":0},{\"modelId\":\"gemini-flash-lite\",\"remainingFraction\":0.2}]}")));
             TestMain.Eq(0, c.Percent, "Gemini CLI agotado");
         }
@@ -182,7 +184,9 @@ namespace CreaIsland.Tests
         private static System.Diagnostics.Process Open(int x, int y, int w, int h)
         {
             var p = System.Diagnostics.Process.Start(Assembly.GetExecutingAssembly().Location, "ventana " + x + " " + y + " " + w + " " + h + " 0 25");
-            System.Threading.Thread.Sleep(2500);
+            // Espera a que la ventana exista de verdad, no un tiempo fijo.
+            for (int i = 0; i < 80 && p.MainWindowHandle == IntPtr.Zero; i++) { System.Threading.Thread.Sleep(100); p.Refresh(); }
+            System.Threading.Thread.Sleep(700);
             return p;
         }
 
@@ -211,10 +215,11 @@ namespace CreaIsland.Tests
     internal sealed class FakeMedia : IMediaService
     {
         public static bool Second;
+        private static bool _paused;
 
         public Task<MediaSnapshot> ReadAsync(Func<string, BitmapSource> cachedArt)
         {
-            var s = new MediaSnapshot { HasSession = true, IsPlaying = true, Source = "Spotify", Title = "Bohemian Rhapsody", Artist = "Queen", Album = "A Night at the Opera", HasTimeline = true, EndTicks = TimeSpan.FromSeconds(355).Ticks, PosTicks = TimeSpan.FromSeconds(140).Ticks, TrackKey = "demo" };
+            var s = new MediaSnapshot { HasSession = true, IsPlaying = !_paused, Source = "Spotify", Title = "Bohemian Rhapsody", Artist = "Queen", Album = "A Night at the Opera", HasTimeline = true, EndTicks = TimeSpan.FromSeconds(355).Ticks, PosTicks = TimeSpan.FromSeconds(140).Ticks, TrackKey = "demo" };
             var px = new byte[96 * 96 * 4];
             for (int i = 0; i < px.Length; i += 4) { px[i] = 180; px[i + 1] = (byte)(i / 192 % 256); px[i + 2] = 120; px[i + 3] = 255; }
             if (Second)
@@ -226,7 +231,7 @@ namespace CreaIsland.Tests
             s.Thumb.Freeze();
             return Task.FromResult(s);
         }
-        public Task ToggleAsync() { return Task.FromResult(0); }
+        public Task ToggleAsync() { _paused = !_paused; return Task.FromResult(0); }
         public Task NextAsync() { return Task.FromResult(0); }
         public Task PreviousAsync() { return Task.FromResult(0); }
         public Task SeekAsync(long ticks) { return Task.FromResult(0); }
@@ -236,6 +241,20 @@ namespace CreaIsland.Tests
     internal static class Demo
     {
         private const BindingFlags Any = BindingFlags.Instance | BindingFlags.NonPublic;
+
+        /// <summary>Isla real con musica simulada durante unos segundos, para probarla con el mouse.</summary>
+        public static int Live(int seconds)
+        {
+            LibsAssemblyResolver.Register();
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            using (var island = new IslandController(new FakeMedia()))
+            {
+                island.Start();
+                After(seconds, app.Shutdown);
+                app.Run();
+            }
+            return 0;
+        }
 
         public static int Run(string png)
         {
@@ -247,18 +266,30 @@ namespace CreaIsland.Tests
                 After(5, () =>
                 {
                     Set(island, "_hw", new HwState { CpuPct = 23, RamPct = 61, GpuPct = 78, CpuTempC = 58, GpuTempC = 64, Fps = 144, RamUsedGb = 19.5, RamTotalGb = 32, NetDownBps = 5.2e6, NetUpBps = 3e5 });
-                    Set(island, "_ai", new AiState { UpdatedAt = "12:00", Gemini = new QuotaState { Available = true, Visible = true, Percent = 94, Source = "Antigravity", Detail = "5h: 94% \u00B7 renueva en 3h 20m\n7d: 99% \u00B7 renueva en 2d 6h" }, Claude = new QuotaState { Available = true, Visible = true, Percent = 87, Source = "Claude Code", Detail = "5h: 87% \u00B7 renueva en 4h 2m\n7d: 87% \u00B7 renueva en 2d 9h" } });
+                    Set(island, "_ai", new AiState { UpdatedAt = "12:00", Gemini = new QuotaState { Available = true, Visible = true, Percent = 94, Source = "Antigravity", Windows = Two(94, "en 3h 20m", 99, "en 2d 6h") }, Claude = new QuotaState { Available = true, Visible = true, Percent = 85, Source = "Claude Code", Windows = Two(85, "en 4h 2m", 87, "en 2d 9h") } });
                     Call(island, "ShowBluetooth", new List<BtDevice> { new BtDevice { Name = "WH-1000XM4", Percent = 70 }, new BtDevice { Name = "MX Master 3", Percent = 15 } });
                     Call(island, "ShowHardware");
                     Call(island, "ShowAi");
                     Save(island, png.Replace(".png", "-compacta.png"));
                     Call(island, "Expand");
                 });
-                After(6.5, () => { Save(island, png); FakeMedia.Second = true; });
-                After(10, () => { Save(island, png.Replace(".png", "-2.png")); app.Shutdown(); });
+                After(6.5, () =>
+                {
+                    Save(island, png);
+                    FakeMedia.Second = true;
+                    Set(island, "_ai", new AiState { Gemini = new QuotaState { Available = true, Visible = true, Percent = 100, Windows = Two(100, "en 4h 54m", 99, "en 2d 6h") }, Claude = new QuotaState { Available = true, Visible = true, Stale = true, Percent = 100, Note = "hace 55 min", Windows = Two(100, "", 89, "") } });
+                    Call(island, "ShowAi");
+                });
+                After(10, () => { Save(island, png.Replace(".png", "-2.png")); Call(island, "Collapse"); });
+                After(11, () => { Save(island, png.Replace(".png", "-3.png")); app.Shutdown(); });
                 app.Run();
             }
             return 0;
+        }
+
+        private static List<QuotaWindow> Two(int five, string r5, int week, string r7)
+        {
+            return new List<QuotaWindow> { new QuotaWindow { Label = "5h", Pct = five, Reset = r5 }, new QuotaWindow { Label = "7d", Pct = week, Reset = r7 } };
         }
 
         private static void After(double seconds, Action a)

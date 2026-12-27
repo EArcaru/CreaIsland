@@ -22,9 +22,10 @@ namespace CreaIsland.UI
         private Path _platPath, _detailPlatPath;
         private TextBlock _posText, _durText, _cTitle, _cArtist, _dTitle, _dSub, _sourceText;
         private Image _artImage, _detailArt;
-        private Button _btnLoop;
-        private Path _playIcon;
-        private TextBlock _loopCount;
+        // [0] tarjeta de musica, [1] barra
+        private Button[] _btnLoop;
+        private Path[] _playIcon;
+        private TextBlock[] _loopCount;
         private Border[] _eq;
         private bool _eqOn;
         private readonly SolidColorBrush _accent = new SolidColorBrush(Palette.Accent((BitmapSource)null));
@@ -60,9 +61,9 @@ namespace CreaIsland.UI
             _dSub = Find<TextBlock>("DetailSub");
             _detailArt = Find<Image>("DetailArt");
             _detailArtFallback = Find<FrameworkElement>("DetailArtFallback");
-            _playIcon = Find<Path>("PlayIcon");
-            _playIcon.Data = Palette.PlayIcon;
-            _loopCount = Find<TextBlock>("LoopCount");
+            _playIcon = new[] { Find<Path>("PlayIcon"), Find<Path>("CompactPlayIcon") };
+            foreach (Path icon in _playIcon) icon.Data = Palette.PlayIcon;
+            _loopCount = new[] { Find<TextBlock>("LoopCount"), Find<TextBlock>("CompactLoopCount") };
             _equalizer = Find<FrameworkElement>("Equalizer");
             _eq = new[] { Find<Border>("Eq1"), Find<Border>("Eq2"), Find<Border>("Eq3") };
             foreach (Border bar in _eq)
@@ -71,16 +72,19 @@ namespace CreaIsland.UI
                 bar.Background = _accent;
             }
             _seekBar.Background = _accent;
-            _glow.Background = new LinearGradientBrush(new GradientStopCollection { _glowStart, _glowEnd }, new Point(0, 0), new Point(0.6, 0.6));
-            _btnLoop = Find<Button>("BtnLoop");
+            _glow.Background = _panelGlow.Background = new LinearGradientBrush(new GradientStopCollection { _glowStart, _glowEnd }, new Point(0, 0), new Point(0.6, 0.6));
+            _btnLoop = new[] { Find<Button>("BtnLoop"), Find<Button>("CompactBtnLoop") };
 
-            Find<Button>("BtnPlay").Click += (s, e) => Command(_media.ToggleAsync);
-            Find<Button>("BtnNext").Click += (s, e) => Command(_media.NextAsync);
-            Find<Button>("BtnPrev").Click += (s, e) => Command(_media.PreviousAsync);
+            foreach (string bar in new[] { "", "Compact" })
+            {
+                Find<Button>(bar + "BtnPlay").Click += (s, e) => Command(_media.ToggleAsync);
+                Find<Button>(bar + "BtnNext").Click += (s, e) => Command(_media.NextAsync);
+                Find<Button>(bar + "BtnPrev").Click += (s, e) => Command(_media.PreviousAsync);
+            }
             _tray.PlayPause += () => Command(_media.ToggleAsync);
             _tray.Next += () => Command(_media.NextAsync);
             _tray.Previous += () => Command(_media.PreviousAsync);
-            _btnLoop.Click += (s, e) => SetLoop((_loop + 1) % 4, true);
+            foreach (Button b in _btnLoop) b.Click += (s, e) => SetLoop((_loop + 1) % 4, true);
             _seekTrack.MouseLeftButtonDown += OnSeekClick;
         }
 
@@ -125,7 +129,9 @@ namespace CreaIsland.UI
             Fade(_accent, SolidColorBrush.ColorProperty, accent);
             Fade(_glowStart, GradientStop.ColorProperty, Color.FromArgb(0x42, accent.R, accent.G, accent.B));
             Fade(_glowEnd, GradientStop.ColorProperty, Color.FromArgb(0, accent.R, accent.G, accent.B));
-            _glow.BeginAnimation(UIElement.OpacityProperty, Anim(img == null ? 0.0 : 1.0, 400, null));
+            DoubleAnimation shine = Anim(img == null ? 0.0 : 1.0, 400, null);
+            _glow.BeginAnimation(UIElement.OpacityProperty, shine);
+            _panelGlow.BeginAnimation(UIElement.OpacityProperty, shine);
         }
 
         private static void Fade(Animatable target, DependencyProperty property, Color to)
@@ -137,7 +143,7 @@ namespace CreaIsland.UI
         private void UpdateEqualizer()
         {
             bool on = _snap.IsPlaying && !_autoHidden && !_userHidden && SystemParameters.ClientAreaAnimation;
-            _equalizer.Visibility = Show(_snap.IsPlaying);
+            _equalizer.Visibility = _snap.IsPlaying ? Visibility.Visible : Visibility.Hidden; // en pausa conserva su lugar
             if (on == _eqOn) return;
             _eqOn = on;
             for (int i = 0; i < _eq.Length; i++)
@@ -190,7 +196,7 @@ namespace CreaIsland.UI
                 _tray.SetTrack(null, null, false);
                 return;
             }
-            _playIcon.Data = snap.IsPlaying ? Palette.PauseIcon : Palette.PlayIcon;
+            foreach (Path icon in _playIcon) icon.Data = snap.IsPlaying ? Palette.PauseIcon : Palette.PlayIcon;
             _cTitle.Text = _dTitle.Text = snap.Title;
             _cArtist.Text = snap.Artist;
             _dSub.Text = snap.Album.Length > 0 ? snap.Artist + " \u2022 " + snap.Album : snap.Artist;
@@ -275,11 +281,14 @@ namespace CreaIsland.UI
             _lastLoopSeek = DateTime.MinValue;
             if (native) Command(() => _media.SetRepeatAsync(mode == 3));
             bool on = mode > 0;
-            _btnLoop.Foreground = on ? Palette.LoopOn : Palette.LoopOff;
-            _btnLoop.Background = on ? Palette.LoopOnBack : Brushes.Transparent;
-            _loopCount.Text = mode == 3 ? "\u221E" : mode.ToString();
-            _loopCount.Visibility = Show(on);
-            _btnLoop.ToolTip = "Bucle: " + (mode == 3 ? "Infinito" : mode == 2 ? "Repetir 2 veces" : on ? "Repetir 1 vez" : "Apagado");
+            for (int i = 0; i < _btnLoop.Length; i++)
+            {
+                _btnLoop[i].Foreground = on ? Palette.LoopOn : Palette.LoopOff;
+                _btnLoop[i].Background = on ? Palette.LoopOnBack : Brushes.Transparent;
+                _btnLoop[i].ToolTip = "Bucle: " + (mode == 3 ? "Infinito" : mode == 2 ? "Repetir 2 veces" : on ? "Repetir 1 vez" : "Apagado");
+                _loopCount[i].Text = mode == 3 ? "\u221E" : mode.ToString();
+                _loopCount[i].Visibility = Show(on);
+            }
         }
 
         // Al llegar al final vuelve al inicio; tambien respalda el modo infinito si el reproductor no lo soporta.

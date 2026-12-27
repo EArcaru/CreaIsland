@@ -10,6 +10,13 @@ using System.Threading.Tasks;
 
 namespace CreaIsland.Services
 {
+    /// <summary>Una ventana de uso (5h, 7d, Pro...). Pct es lo que queda libre; null = sin dato vigente.</summary>
+    internal sealed class QuotaWindow
+    {
+        public string Label = "", Reset = "";
+        public int? Pct;
+    }
+
     internal sealed class QuotaState
     {
         public bool Available;
@@ -18,7 +25,11 @@ namespace CreaIsland.Services
         /// <summary>El dato tiene mas de media hora: se muestra como aproximado.</summary>
         public bool Stale;
         public string Source = "Sin sesion";
+        /// <summary>Mensaje cuando no hay ventanas que mostrar.</summary>
         public string Detail = "";
+        /// <summary>Antiguedad del dato y como tenerlo al dia.</summary>
+        public string Note = "", Help = "";
+        public List<QuotaWindow> Windows = new List<QuotaWindow>();
 
         public QuotaState Clone() { return (QuotaState)MemberwiseClone(); }
     }
@@ -33,7 +44,7 @@ namespace CreaIsland.Services
     /// <summary>Acumula las ventanas de cuota (5h, 7d, Pro, Flash...) y las resume.</summary>
     internal sealed class QuotaSummary
     {
-        private readonly List<string> _parts = new List<string>();
+        private readonly List<QuotaWindow> _windows = new List<QuotaWindow>();
         private int _min = 101;
         private int? _fiveHour;
 
@@ -41,11 +52,15 @@ namespace CreaIsland.Services
         {
             int pct = (int)Math.Max(0, Math.Min(100, Math.Round(remainingPct)));
             string reset = AiQuotaReader.FormatReset(resetIso, DateTimeOffset.Now);
-            string line = label + ": " + pct + "%" + (reset.Length == 0 ? "" : reset == "pronto" ? " \u00B7 renueva pronto" : " \u00B7 renueva en " + reset);
-            _parts.Insert(label == "5h" ? 0 : _parts.Count, line);
+            Insert(new QuotaWindow { Label = label, Pct = pct, Reset = reset.Length == 0 || reset == "pronto" ? reset : "en " + reset });
             if (label == "5h") _fiveHour = pct;
             if (pct < _min) _min = pct;
         }
+
+        /// <summary>La ventana existe pero su dato ya no vale: se muestra "--", no un porcentaje falso.</summary>
+        public void AddUnknown(string label) { Insert(new QuotaWindow { Label = label }); }
+
+        private void Insert(QuotaWindow w) { _windows.Insert(w.Label == "5h" ? 0 : _windows.Count, w); }
 
         public bool ApplyTo(QuotaState state, string source)
         {
@@ -54,7 +69,8 @@ namespace CreaIsland.Services
             state.Visible = true;
             state.Percent = _fiveHour ?? _min;
             state.Source = source;
-            state.Detail = string.Join("\n", _parts);
+            state.Detail = "";
+            state.Windows = _windows;
             return true;
         }
     }
@@ -292,6 +308,7 @@ namespace CreaIsland.Services
                 bool week = WeekUsed != null && age < TimeSpan.FromDays(7) && !Passed(WeekReset, now);
                 var sum = new QuotaSummary();
                 if (five) sum.Add("5h", 100.0 - FiveUsed.Value, FiveReset);
+                else if (FiveUsed != null) sum.AddUnknown("5h");
                 if (week) sum.Add("7d", 100.0 - WeekUsed.Value, WeekReset);
                 if (!sum.ApplyTo(state, Source))
                 {
@@ -300,7 +317,7 @@ namespace CreaIsland.Services
                 }
                 if (FiveUsed != null && !five) state.Percent = null;
                 state.Stale = age > TimeSpan.FromMinutes(30);
-                if (state.Stale) state.Detail += "\nDato de hace " + Age(age);
+                if (state.Stale) state.Note = "hace " + Age(age);
             }
 
             private static bool Passed(string iso, DateTimeOffset now)
@@ -345,6 +362,8 @@ namespace CreaIsland.Services
             DateTimeOffset now = DateTimeOffset.Now;
             if (best == null) result.Detail = "Sin datos de uso todavia";
             else best.ApplyTo(result, now);
+            if (result.Stale || best == null)
+                result.Help = "Claude Desktop solo guarda este dato de vez en cuando.\nPara verlo en vivo, inicia sesion en Claude Code (" + _apiStatus + ").";
             string trace = "Claude: api=" + _apiStatus + "; dato=" + (best == null ? "ninguno" : best.Source + " de las " + best.At.ToLocalTime().ToString("dd/MM HH:mm"));
             if (trace != _lastTrace) { _lastTrace = trace; Log.Trace(trace); }
             return result;

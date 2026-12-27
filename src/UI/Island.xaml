@@ -133,6 +133,8 @@
         <Grid.LayoutTransform>
             <ScaleTransform x:Name="RootScale" ScaleX="1" ScaleY="1"/>
         </Grid.LayoutTransform>
+        <StackPanel x:Name="Shell">
+        <!-- BARRA: siempre igual, tambien con el panel abierto -->
         <Border x:Name="PillBorder"
                 Height="34"
                 VerticalAlignment="Top"
@@ -160,8 +162,7 @@
 
             <Grid>
             <!-- Brillo suave con el color de la caratula -->
-            <Border x:Name="AccentGlow" IsHitTestVisible="False" Opacity="0"/>
-            <!-- La fila compacta y el panel ocupan el mismo lugar: se ve uno u otro, sin repetir datos -->
+            <Border x:Name="AccentGlow" CornerRadius="16" IsHitTestVisible="False" Opacity="0"/>
             <Grid>
                 <Grid x:Name="CompactRow" Height="32" Margin="5,0,6,0" VerticalAlignment="Top">
                     <Grid.ColumnDefinitions>
@@ -205,17 +206,28 @@
                         </Grid>
 
                         <!-- Titulo / Artista compacto (unica columna flexible) -->
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="6,0,5,0" MaxWidth="130">
+                        <StackPanel x:Name="CompactTitleBox" Grid.Column="1" VerticalAlignment="Center" Margin="6,0,5,0" Width="124">
                             <TextBlock x:Name="CompactTitle" Text="Sin reproduccion" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="11.5" LineHeight="13" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                             <TextBlock x:Name="CompactArtist" Text="Spotify / YouTube Music" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="10" LineHeight="11.5" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
 
-                        <!-- Ecualizador: los controles estan en el panel expandido -->
+                        <!-- Ecualizador + controles (con el panel abierto pasan a la tarjeta de musica) -->
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                             <StackPanel x:Name="Equalizer" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,5,0" ToolTip="Reproduciendo">
                                 <Border x:Name="Eq1" Style="{StaticResource EqBar}"/>
                                 <Border x:Name="Eq2" Style="{StaticResource EqBar}"/>
                                 <Border x:Name="Eq3" Style="{StaticResource EqBar}"/>
+                            </StackPanel>
+                            <StackPanel x:Name="CompactControls" Orientation="Horizontal">
+                                <Button x:Name="CompactBtnPrev" Style="{StaticResource MediaBtn}" ToolTip="Anterior"><Path Style="{StaticResource Icon}" Data="M 0,0 L 2.5,0 L 2.5,12 L 0,12 Z M 13,0 L 13,12 L 3.5,6 Z"/></Button>
+                                        <Button x:Name="CompactBtnPlay" Style="{StaticResource PlayBtn}" Margin="3,0,3,0" ToolTip="Reproducir / Pausar"><Path x:Name="CompactPlayIcon" Style="{StaticResource Icon}" Width="9" Height="9"/></Button>
+                                        <Button x:Name="CompactBtnNext" Style="{StaticResource MediaBtn}" ToolTip="Siguiente"><Path Style="{StaticResource Icon}" Data="M 0,0 L 9.5,6 L 0,12 Z M 10.5,0 L 13,0 L 13,12 L 10.5,12 Z"/></Button>
+                                        <Button x:Name="CompactBtnLoop" Style="{StaticResource MediaBtn}" Width="Auto" MinWidth="22" Margin="1,0,0,0" Foreground="#71717A" ToolTip="Bucle: Apagado">
+                                            <StackPanel Orientation="Horizontal" Margin="5,0">
+                                                <Path Width="12" Height="11" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M 1,6 L 1,5 C 1,3.5 2,2.5 3.5,2.5 L 12,2.5 M 10,0.5 L 12,2.5 L 10,4.5 M 13,7 L 13,8 C 13,9.5 12,10.5 10.5,10.5 L 2,10.5 M 4,8.5 L 2,10.5 L 4,12.5"/>
+                                                <TextBlock x:Name="CompactLoopCount" FontSize="9.5" FontWeight="SemiBold" FontFamily="Segoe UI" Margin="3,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                            </StackPanel>
+                                        </Button>
                             </StackPanel>
                         </StackPanel>
 
@@ -227,11 +239,11 @@
                     <Border x:Name="CompactHwPill" Grid.Column="1" CornerRadius="11" Background="#12FFFFFF" BorderBrush="#12FFFFFF" BorderThickness="0.75" Padding="10,3,11,3" MinWidth="162" VerticalAlignment="Center" Margin="0">
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
                             <TextBlock Text="CPU " Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="CompactCpuPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="CompactCpuPct" MinWidth="20" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                             <TextBlock Text="  RAM " Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="CompactRamPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="CompactRamPct" MinWidth="20" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                             <TextBlock Text="  GPU " Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="CompactGpuPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="CompactGpuPct" MinWidth="20" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
                             <StackPanel x:Name="CompactFpsGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
                                 <TextBlock Text="  " FontSize="9" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="CompactFpsVal" Text="0 FPS" Foreground="#34D399" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" VerticalAlignment="Center"/>
@@ -248,7 +260,7 @@
                                         <Path Data="M 12,1.5 C 12.6,7.8 16.2,11.4 22.5,12 C 16.2,12.6 12.6,16.2 12,22.5 C 11.4,16.2 7.8,12.6 1.5,12 C 7.8,11.4 11.4,7.8 12,1.5 Z" Fill="{StaticResource VolBarBrush}"/>
                                     </Canvas>
                                 </Viewbox>
-                                <TextBlock x:Name="CompactGeminiPct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" Padding="0,0,2,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CompactGeminiPct" MinWidth="26" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" Padding="0,0,2,0" VerticalAlignment="Center"/>
                             </StackPanel>
                             <TextBlock x:Name="CompactAiSep" Text="|" Foreground="#52525B" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" Margin="6,0,6,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                             <StackPanel x:Name="CompactCldGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
@@ -257,7 +269,7 @@
                                         <Path Data="M 12,2.5 L 12,21.5 M 3.8,7.2 L 20.2,16.8 M 20.2,7.2 L 3.8,16.8 M 2.5,12 L 21.5,12" Stroke="#F59E0B" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                     </Canvas>
                                 </Viewbox>
-                                <TextBlock x:Name="CompactClaudePct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" Padding="0,0,2,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="CompactClaudePct" MinWidth="26" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" Padding="0,0,2,0" VerticalAlignment="Center"/>
                             </StackPanel>
                         </StackPanel>
                     </Border>
@@ -275,9 +287,32 @@
                     </Border>
                 </Grid>
 
-                <!-- PANEL EXPANDIBLE EN HOVER -->
-                <StackPanel VerticalAlignment="Top"> <!-- mide el panel con su alto real, no el de la fila -->
-                <Border x:Name="DetailPanel" Margin="10" HorizontalAlignment="Center" VerticalAlignment="Top" Visibility="Collapsed">
+                <!-- Indicador contextual temporal de volumen (~1.5s al girar la rueda del mouse) -->
+                <Border x:Name="CompactVolOverlay" Visibility="Collapsed" Background="#F208080A" CornerRadius="16" Padding="12,0" Height="32" VerticalAlignment="Top" HorizontalAlignment="Stretch">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Viewbox Width="12" Height="12" VerticalAlignment="Center" Margin="0,0,6,0">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="M 4,9.5 L 8.5,9.5 L 14,5 L 14,19 L 8.5,14.5 L 4,14.5 Z" Fill="#4B89FF"/>
+                                <Path Data="M 17,8.5 C 18.8,10.2 18.8,13.8 17,15.5 M 19.8,6.2 C 22.8,9.2 22.8,14.8 19.8,17.8" Stroke="#008599" StrokeThickness="2.0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            </Canvas>
+                        </Viewbox>
+                        <TextBlock Text="VOL" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                        <Border Width="96" Height="4.5" CornerRadius="2.25" Background="#1FFFFFFF" VerticalAlignment="Center" ClipToBounds="True">
+                            <Border x:Name="CompactVolBar" Width="0" HorizontalAlignment="Left" CornerRadius="2.25" Background="{StaticResource VolBarBrush}"/>
+                        </Border>
+                        <TextBlock x:Name="CompactVolPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="10" VerticalAlignment="Center" Margin="7,0,0,0" MinWidth="28" TextAlignment="Right"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+            </Grid>
+        </Border>
+
+        <!-- PANEL: aparece debajo de la barra al pasar el mouse -->
+        <Border x:Name="PanelBorder" Height="0" Margin="0,6,0,0" HorizontalAlignment="Center" Visibility="Collapsed" Opacity="0" Background="#DD08080A" BorderBrush="{StaticResource NeutralBorderBrush}" BorderThickness="1" CornerRadius="20" ClipToBounds="True">
+            <Grid>
+                <Border x:Name="PanelGlow" CornerRadius="19" IsHitTestVisible="False" Opacity="0"/>
+                <StackPanel VerticalAlignment="Top"> <!-- mide el contenido con su alto real mientras el panel se anima -->
+                <Border x:Name="DetailPanel" Margin="10" HorizontalAlignment="Center" VerticalAlignment="Top">
                     <StackPanel Orientation="Vertical">
                         <!-- Detalle completo de musica + barra de progreso interactiva (Seek) -->
                         <Border x:Name="DetailMediaSection" Style="{StaticResource Card}" Padding="9" Margin="0,0,0,7" Visibility="Collapsed">
@@ -364,12 +399,39 @@
                                             </Viewbox>
                                             <TextBlock x:Name="DetailGeminiTitle" Text="Gemini" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="10.5" VerticalAlignment="Center"/>
                                         </StackPanel>
-                                        <TextBlock x:Name="DetailGeminiPct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="10.5" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="DetailGeminiNote" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                     </Grid>
-                                    <Border x:Name="DetailGeminiTrack" Height="5" CornerRadius="2.5" Background="#1FFFFFFF" Margin="0,4,0,4" ClipToBounds="True">
-                                        <Border x:Name="DetailGeminiBar" Width="0" HorizontalAlignment="Left" CornerRadius="2.5" Background="{StaticResource GemBarBrush}"/>
-                                    </Border>
-                                    <TextBlock x:Name="DetailGeminiMeta" Text="Consultando cuota..." Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" TextTrimming="CharacterEllipsis"/>
+                                    <StackPanel x:Name="DetailGeminiRow1" Margin="0,5,0,0" Visibility="Collapsed">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="DetailGeminiLabel1" Foreground="#D4D4D8" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="DetailGeminiReset1" Grid.Column="1" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" Margin="6,0" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock x:Name="DetailGeminiVal1" Grid.Column="2" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" FontWeight="SemiBold"/>
+                                        </Grid>
+                                        <Border x:Name="DetailGeminiTrack1" Height="5" CornerRadius="2.5" Background="#1FFFFFFF" Margin="0,3,0,0" ClipToBounds="True">
+                                            <Border x:Name="DetailGeminiBar1" Width="0" HorizontalAlignment="Left" CornerRadius="2.5"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <StackPanel x:Name="DetailGeminiRow2" Margin="0,5,0,0" Visibility="Collapsed">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="DetailGeminiLabel2" Foreground="#D4D4D8" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="DetailGeminiReset2" Grid.Column="1" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" Margin="6,0" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock x:Name="DetailGeminiVal2" Grid.Column="2" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" FontWeight="SemiBold"/>
+                                        </Grid>
+                                        <Border x:Name="DetailGeminiTrack2" Height="5" CornerRadius="2.5" Background="#1FFFFFFF" Margin="0,3,0,0" ClipToBounds="True">
+                                            <Border x:Name="DetailGeminiBar2" Width="0" HorizontalAlignment="Left" CornerRadius="2.5"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock x:Name="DetailGeminiMeta" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" Margin="0,5,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </Border>
 
@@ -385,12 +447,39 @@
                                             </Viewbox>
                                             <TextBlock x:Name="DetailClaudeTitle" Text="Claude" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="10.5" VerticalAlignment="Center"/>
                                         </StackPanel>
-                                        <TextBlock x:Name="DetailClaudePct" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="10.5" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="DetailClaudeNote" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                     </Grid>
-                                    <Border x:Name="DetailClaudeTrack" Height="5" CornerRadius="2.5" Background="#1FFFFFFF" Margin="0,4,0,4" ClipToBounds="True">
-                                        <Border x:Name="DetailClaudeBar" Width="0" HorizontalAlignment="Left" CornerRadius="2.5" Background="{StaticResource CldBarBrush}"/>
-                                    </Border>
-                                    <TextBlock x:Name="DetailClaudeMeta" Text="Listo para Claude Code / Anthropic" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" TextTrimming="CharacterEllipsis"/>
+                                    <StackPanel x:Name="DetailClaudeRow1" Margin="0,5,0,0" Visibility="Collapsed">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="DetailClaudeLabel1" Foreground="#D4D4D8" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="DetailClaudeReset1" Grid.Column="1" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" Margin="6,0" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock x:Name="DetailClaudeVal1" Grid.Column="2" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" FontWeight="SemiBold"/>
+                                        </Grid>
+                                        <Border x:Name="DetailClaudeTrack1" Height="5" CornerRadius="2.5" Background="#1FFFFFFF" Margin="0,3,0,0" ClipToBounds="True">
+                                            <Border x:Name="DetailClaudeBar1" Width="0" HorizontalAlignment="Left" CornerRadius="2.5"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <StackPanel x:Name="DetailClaudeRow2" Margin="0,5,0,0" Visibility="Collapsed">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="DetailClaudeLabel2" Foreground="#D4D4D8" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="DetailClaudeReset2" Grid.Column="1" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" Margin="6,0" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock x:Name="DetailClaudeVal2" Grid.Column="2" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" FontWeight="SemiBold"/>
+                                        </Grid>
+                                        <Border x:Name="DetailClaudeTrack2" Height="5" CornerRadius="2.5" Background="#1FFFFFFF" Margin="0,3,0,0" ClipToBounds="True">
+                                            <Border x:Name="DetailClaudeBar2" Width="0" HorizontalAlignment="Left" CornerRadius="2.5"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock x:Name="DetailClaudeMeta" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" Margin="0,5,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </Border>
                         </Grid>
@@ -456,25 +545,8 @@
                     </StackPanel>
                 </Border>
                 </StackPanel>
-
-                <!-- Indicador contextual temporal de volumen (~1.5s al girar la rueda del mouse) -->
-                <Border x:Name="CompactVolOverlay" Visibility="Collapsed" Background="#F208080A" CornerRadius="16" Padding="12,0" Height="32" VerticalAlignment="Top" HorizontalAlignment="Stretch">
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Viewbox Width="12" Height="12" VerticalAlignment="Center" Margin="0,0,6,0">
-                            <Canvas Width="24" Height="24">
-                                <Path Data="M 4,9.5 L 8.5,9.5 L 14,5 L 14,19 L 8.5,14.5 L 4,14.5 Z" Fill="#4B89FF"/>
-                                <Path Data="M 17,8.5 C 18.8,10.2 18.8,13.8 17,15.5 M 19.8,6.2 C 22.8,9.2 22.8,14.8 19.8,17.8" Stroke="#008599" StrokeThickness="2.0" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                            </Canvas>
-                        </Viewbox>
-                        <TextBlock Text="VOL" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                        <Border Width="96" Height="4.5" CornerRadius="2.25" Background="#1FFFFFFF" VerticalAlignment="Center" ClipToBounds="True">
-                            <Border x:Name="CompactVolBar" Width="0" HorizontalAlignment="Left" CornerRadius="2.25" Background="{StaticResource VolBarBrush}"/>
-                        </Border>
-                        <TextBlock x:Name="CompactVolPct" Text="--%" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="10" VerticalAlignment="Center" Margin="7,0,0,0" MinWidth="28" TextAlignment="Right"/>
-                    </StackPanel>
-                </Border>
-            </Grid>
             </Grid>
         </Border>
+        </StackPanel>
     </Grid>
 </Window>

@@ -101,22 +101,21 @@ namespace CreaIsland.UI
             using (var bmp = new Bitmap(32, 32))
             {
                 using (Graphics g = Graphics.FromImage(bmp))
-                using (var pill = new GraphicsPath())
-                using (var bg = new SolidBrush(Color.FromArgb(15, 17, 21)))
-                using (var border = new Pen(Color.FromArgb(145, 255, 255, 255), 1.15f))
-                using (var c = new Pen(Color.FromArgb(248, 250, 252), 2.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                using (var dot = new SolidBrush(playing ? Color.FromArgb(29, 185, 84) : Color.FromArgb(56, 189, 248)))
+                using (var png = typeof(TrayMenu).Assembly.GetManifestResourceStream("tray.png"))
+                using (var panda = Image.FromStream(png))
+                using (var back = new SolidBrush(Color.FromArgb(15, 17, 21)))
+                using (var dot = new SolidBrush(Color.FromArgb(0, 255, 145)))
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                     g.Clear(Color.Transparent);
-                    pill.AddArc(1.5f, 6.5f, 19, 19, 90, 180);
-                    pill.AddArc(11.5f, 6.5f, 19, 19, 270, 180);
-                    pill.CloseFigure();
-                    g.FillPath(bg, pill);
-                    g.DrawPath(border, pill);
-                    g.DrawArc(c, 7.2f, 11f, 10f, 10f, 45f, 270f);
-                    g.FillEllipse(dot, 20.4f, 13.6f, 4.8f, 4.8f);
+                    g.DrawImage(panda, 0, 0, 32, 32);
+                    if (playing) // punto verde: hay musica sonando
+                    {
+                        g.FillEllipse(back, 19.5f, 19.5f, 12.5f, 12.5f);
+                        g.FillEllipse(dot, 21.5f, 21.5f, 8.5f, 8.5f);
+                    }
                 }
                 IntPtr h = bmp.GetHicon();
                 try { using (Icon tmp = Icon.FromHandle(h)) return (Icon)tmp.Clone(); }

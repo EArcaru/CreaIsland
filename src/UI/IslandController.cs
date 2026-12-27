@@ -25,16 +25,18 @@ namespace CreaIsland.UI
 
         private readonly Config _config = Config.Load();
         private readonly Window _window;
-        private readonly Border _pill;
+        private readonly Border _pill, _panel;
+        private readonly FrameworkElement _shell;
         private readonly ScaleTransform _rootScale, _pillScale;
-        private readonly FrameworkElement _detail, _compactRow;
-        private readonly Border _glow;
+        private readonly FrameworkElement _detail, _titleBox, _controls;
+        private readonly double _titleWidth;
+        private readonly Border _glow, _panelGlow;
         private readonly TrayMenu _tray = new TrayMenu();
         private readonly MenuItem _ctxAlwaysVisible;
         private readonly HardwareMonitor _hardware = new HardwareMonitor();
         private readonly WallpaperTint _tint = new WallpaperTint();
         private readonly List<DispatcherTimer> _timers = new List<DispatcherTimer>();
-        private readonly DispatcherTimer _collapseTimer, _volumeTimer;
+        private readonly DispatcherTimer _collapseTimer, _expandTimer, _volumeTimer;
 
         private IntPtr _hwnd, _lastForeground;
         private int _lastBelowCheck;
@@ -53,12 +55,17 @@ namespace CreaIsland.UI
             _rootScale = Find<ScaleTransform>("RootScale");
             _pillScale = Find<ScaleTransform>("PillScale");
             _detail = Find<FrameworkElement>("DetailPanel");
-            _compactRow = Find<FrameworkElement>("CompactRow");
+            _shell = Find<FrameworkElement>("Shell");
+            _panel = Find<Border>("PanelBorder");
+            _panelGlow = Find<Border>("PanelGlow");
+            _controls = Find<FrameworkElement>("CompactControls");
+            _titleBox = Find<FrameworkElement>("CompactTitleBox");
+            _titleWidth = _titleBox.Width;
             _glow = Find<Border>("AccentGlow");
-            _detail.Opacity = 0;
             FindDataControls();
 
             _collapseTimer = Timer(320, Collapse);
+            _expandTimer = Timer(140, ExpandUnlessClicking);
             _volumeTimer = Timer(1500, () => { _volumeTimer.Stop(); _volOverlay.Visibility = Visibility.Collapsed; });
 
             _ctxAlwaysVisible = ContextItem("CtxAlwaysVisible");
@@ -123,15 +130,8 @@ namespace CreaIsland.UI
             _window.Closed += (s, e) => Exit();
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
 
-            // Capsula al estar compacta, tarjeta redondeada al expandirse.
-            _pill.SizeChanged += (s, e) =>
-            {
-                double r = Math.Min(22.0, e.NewSize.Height / 2.0);
-                _pill.CornerRadius = new CornerRadius(r);
-                _glow.CornerRadius = new CornerRadius(Math.Max(0, r - 1));
-            };
-            _pill.MouseEnter += (s, e) => Expand();
-            _pill.MouseLeave += (s, e) => _collapseTimer.Start();
+            _shell.MouseEnter += (s, e) => { _collapseTimer.Stop(); if (!_expanded) _expandTimer.Start(); };
+            _shell.MouseLeave += (s, e) => { _expandTimer.Stop(); _collapseTimer.Start(); };
             _pill.MouseLeftButtonDown += (s, e) =>
             {
                 if (e.Handled || e.ButtonState != MouseButtonState.Pressed) return;
@@ -218,17 +218,28 @@ namespace CreaIsland.UI
 
         // ------------------------------------------------------------ Expandir / contraer
 
+        // Sobre los botones de la barra no se abre: se podrian mover justo al hacer clic.
+        private void ExpandUnlessClicking()
+        {
+            if (_controls.IsMouseOver) return;
+            _expandTimer.Stop();
+            Expand();
+        }
+
         private void Expand()
         {
             _collapseTimer.Stop();
             if (_autoHidden || _expanded) return;
             _expanded = true;
-            _detail.Visibility = Visibility.Visible;
+            // Con el panel abierto los controles estan en la tarjeta; el titulo ocupa su lugar y la barra no cambia de ancho.
+            _titleBox.Width = _titleWidth + _controls.ActualWidth;
+            _controls.Visibility = Visibility.Collapsed;
+            _panel.Visibility = Visibility.Visible;
             // Las barras miden su ancho real recien cuando el panel ya tiene layout.
             _window.Dispatcher.BeginInvoke(new Action(() => { ShowAi(); ShowHardware(); }), DispatcherPriority.Loaded);
             _fitted = false;
             FitExpanded();
-            Crossfade();
+            _panel.BeginAnimation(UIElement.OpacityProperty, Anim(1.0, 200, null));
         }
 
         private void Collapse()
@@ -236,22 +247,15 @@ namespace CreaIsland.UI
             _collapseTimer.Stop();
             if (!_expanded) return;
             _expanded = false;
-            Crossfade();
-            DoubleAnimation a = Anim(CollapsedHeight, 170, new CubicEase { EasingMode = EasingMode.EaseInOut });
-            a.Completed += (s, e) => { if (!_expanded) _detail.Visibility = Visibility.Collapsed; };
-            _pill.BeginAnimation(FrameworkElement.HeightProperty, a);
+            _controls.Visibility = Visibility.Visible;
+            _titleBox.Width = _titleWidth;
+            DoubleAnimation a = Anim(0.0, 170, new CubicEase { EasingMode = EasingMode.EaseInOut });
+            a.Completed += (s, e) => { if (!_expanded) _panel.Visibility = Visibility.Collapsed; };
+            _panel.BeginAnimation(FrameworkElement.HeightProperty, a);
+            _panel.BeginAnimation(UIElement.OpacityProperty, Anim(0.0, 170, null));
         }
 
-        // Abierto se ve solo el panel y cerrado solo la fila: asi ningun dato sale dos veces.
-        private void Crossfade()
-        {
-            _compactRow.IsHitTestVisible = !_expanded;
-            _detail.IsHitTestVisible = _expanded;
-            _compactRow.BeginAnimation(UIElement.OpacityProperty, Anim(_expanded ? 0.0 : 1.0, _expanded ? 90 : 200, null));
-            _detail.BeginAnimation(UIElement.OpacityProperty, Anim(_expanded ? 1.0 : 0.0, _expanded ? 220 : 110, null));
-        }
-
-        /// <summary>El panel iguala el ancho de la fila compacta y el alto sale del contenido real.</summary>
+        /// <summary>El panel iguala el ancho de la barra y el alto sale del contenido real.</summary>
         private void UpdateExpandedHeight()
         {
             if (!_expanded) return;
@@ -261,15 +265,16 @@ namespace CreaIsland.UI
         private void FitExpanded()
         {
             if (!_expanded) return;
-            // Mientras esta abierto solo puede ensancharse: encoger al cambiar de cancion lo sacaria de debajo del mouse.
-            double open = _fitted ? _detail.Width : 380.0;
-            _detail.Width = Math.Max(open, Math.Round(_compactRow.DesiredSize.Width) - 20.0);
-            _detail.UpdateLayout();
+            // Mientras esta abierto solo puede ensancharse: encoger lo sacaria de debajo del mouse.
+            double open = _fitted ? _detail.Width : 400.0;
+            _detail.Width = Math.Max(open, Math.Round(_pill.ActualWidth) - 22.0); // 10 de margen y 1 de borde por lado
+            _window.UpdateLayout();
             double h = Math.Ceiling(_detail.DesiredSize.Height) + 2.0;
-            if (h == _expandedHeight && _fitted) return;
-            _expandedHeight = h;
+            double total = CollapsedHeight + _panel.Margin.Top + h;
+            if (total == _expandedHeight && _fitted) return;
+            _expandedHeight = total;
             _fitted = true;
-            _pill.BeginAnimation(FrameworkElement.HeightProperty, Anim(h, 240, new CubicEase { EasingMode = EasingMode.EaseOut }));
+            _panel.BeginAnimation(FrameworkElement.HeightProperty, Anim(h, 240, new CubicEase { EasingMode = EasingMode.EaseOut }));
         }
 
         // ------------------------------------------------------------ Ocultado inteligente
@@ -316,7 +321,7 @@ namespace CreaIsland.UI
             if (_hoverRevealed)
             {
                 double h = _expanded ? _expandedHeight : CollapsedHeight;
-                if ((inColumn && cur[1] <= (_restTop + h * _config.Scale) * dpi.M22 + 12) || _pill.IsMouseOver) { Reveal(); return; }
+                if ((inColumn && cur[1] <= (_restTop + h * _config.Scale) * dpi.M22 + 12) || _shell.IsMouseOver) { Reveal(); return; }
                 _hoverRevealed = false;
             }
             SetAutoHidden(true);
@@ -429,12 +434,12 @@ namespace CreaIsland.UI
         {
             var bg = new SolidColorBrush(Color.FromArgb(0xDD, Mix(8, c[0], 0.12), Mix(8, c[1], 0.12), Mix(10, c[2], 0.12)));
             bg.Freeze();
-            _pill.Background = bg;
+            _pill.Background = _panel.Background = bg;
             var border = new LinearGradientBrush(
                 Color.FromArgb(0x2E, Mix(255, c[0], 0.28), Mix(255, c[1], 0.28), Mix(255, c[2], 0.28)),
                 Color.FromArgb(0x0F, 0xFF, 0xFF, 0xFF), 90.0);
             border.Freeze();
-            _pill.BorderBrush = border;
+            _pill.BorderBrush = _panel.BorderBrush = border;
         }
 
         private static byte Mix(double basis, double tint, double ratio)

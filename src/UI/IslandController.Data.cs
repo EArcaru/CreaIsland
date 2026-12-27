@@ -20,7 +20,8 @@ namespace CreaIsland.UI
         private Border _btPill, _volBar;
         private Path _btIcon;
         private Panel _btList;
-        private Gauge _gCpu, _gRam, _gGpu, _gGem, _gCld;
+        private Gauge _gCpu, _gRam, _gGpu;
+        private AiCard _gGem, _gCld;
         private int _btCount;
         private HwState _hw = new HwState();
         private AiState _ai = new AiState();
@@ -30,9 +31,9 @@ namespace CreaIsland.UI
         /// <summary>Barra + valor del panel expandido.</summary>
         private sealed class Gauge
         {
-            public FrameworkElement Track, Card;
+            public FrameworkElement Track;
             public Border Bar;
-            public TextBlock Value, Title, Meta;
+            public TextBlock Value;
             private double _to;
             private int? _pct;
             private bool _watching;
@@ -86,8 +87,8 @@ namespace CreaIsland.UI
             _gemCol = Find<ColumnDefinition>("DetailGeminiCol");
             _aiGap = Find<ColumnDefinition>("DetailClaudeSpacerCol");
             _cldCol = Find<ColumnDefinition>("DetailClaudeCol");
-            _gGem = AiGauge("Gemini");
-            _gCld = AiGauge("Claude");
+            _gGem = FindAiCard("Gemini");
+            _gCld = FindAiCard("Claude");
 
             _btPill = Find<Border>("CompactBtPill");
             _btIcon = Find<Path>("CompactBtIcon");
@@ -106,17 +107,34 @@ namespace CreaIsland.UI
             return new Gauge { Track = Find<FrameworkElement>("Detail" + n + "Track"), Bar = Find<Border>("Detail" + n + "Bar"), Value = Find<TextBlock>("Detail" + n + "Val") };
         }
 
-        private Gauge AiGauge(string n)
+        /// <summary>Tarjeta de una IA: una barra por ventana de uso (5 horas y semana).</summary>
+        private sealed class AiCard
         {
-            return new Gauge
+            public FrameworkElement Card;
+            public TextBlock Note, Meta;
+            public Gauge[] Gauges;
+            public FrameworkElement[] Rows;
+            public TextBlock[] Labels, Resets;
+        }
+
+        private AiCard FindAiCard(string n)
+        {
+            string p = "Detail" + n;
+            return new AiCard
             {
-                Track = Find<FrameworkElement>("Detail" + n + "Track"),
-                Bar = Find<Border>("Detail" + n + "Bar"),
-                Value = Find<TextBlock>("Detail" + n + "Pct"),
-                Title = Find<TextBlock>("Detail" + n + "Title"),
-                Meta = Find<TextBlock>("Detail" + n + "Meta"),
-                Card = Find<FrameworkElement>("Detail" + n + "Card"),
+                Card = Find<FrameworkElement>(p + "Card"),
+                Note = Find<TextBlock>(p + "Note"),
+                Meta = Find<TextBlock>(p + "Meta"),
+                Rows = new[] { Find<FrameworkElement>(p + "Row1"), Find<FrameworkElement>(p + "Row2") },
+                Labels = new[] { Find<TextBlock>(p + "Label1"), Find<TextBlock>(p + "Label2") },
+                Resets = new[] { Find<TextBlock>(p + "Reset1"), Find<TextBlock>(p + "Reset2") },
+                Gauges = new[] { AiGauge(p, 1), AiGauge(p, 2) },
             };
+        }
+
+        private Gauge AiGauge(string p, int i)
+        {
+            return new Gauge { Track = Find<FrameworkElement>(p + "Track" + i), Bar = Find<Border>(p + "Bar" + i), Value = Find<TextBlock>(p + "Val" + i) };
         }
 
         // ------------------------------------------------------------ Sistema
@@ -221,8 +239,8 @@ namespace CreaIsland.UI
             _aiGap.Width = new GridLength(gem && cld ? 8 : 0);
 
             double fallback = gem && cld ? 165.0 : 320.0;
-            ShowQuota(_ai.Gemini, "Gemini", _cGemPct, _gGem, fallback);
-            ShowQuota(_ai.Claude, "Claude", _cCldPct, _gCld, fallback);
+            ShowQuota(_ai.Gemini, _cGemPct, _gGem, fallback);
+            ShowQuota(_ai.Claude, _cCldPct, _gCld, fallback);
 
             var parts = new List<string>();
             if (gem) parts.Add("Gemini " + _cGemPct.Text);
@@ -231,16 +249,28 @@ namespace CreaIsland.UI
             UpdateExpandedHeight();
         }
 
-        private static void ShowQuota(QuotaState q, string name, TextBlock compact, Gauge g, double fallback)
+        private static void ShowQuota(QuotaState q, TextBlock compact, AiCard card, double fallback)
         {
+            string about = q.Stale ? "~" : "";
             int? pct = q.Available ? q.Percent : null;
-            string text = pct == null ? "--" : (q.Stale ? "~" : "") + pct + "%";
-            compact.Text = text;
+            compact.Text = pct == null ? "--" : about + pct + "%";
             compact.Foreground = q.Stale ? Palette.Muted : Palette.Text;
-            g.Set(pct, pct == null ? text : text + " libre", fallback);
-            if (pct != null) g.Bar.Background = q.Stale ? Palette.Muted : Palette.Energy(pct.Value);
-            g.Title.Text = pct == null ? name : name + " (" + q.Source + ")";
-            g.Meta.Text = q.Detail;
+
+            int count = q.Available ? Math.Min(card.Rows.Length, q.Windows.Count) : 0;
+            for (int i = 0; i < card.Rows.Length; i++)
+            {
+                card.Rows[i].Visibility = Show(i < count);
+                if (i >= count) continue;
+                QuotaWindow w = q.Windows[i];
+                card.Labels[i].Text = w.Label == "5h" ? "5 horas" : w.Label == "7d" ? "Semana" : w.Label;
+                card.Resets[i].Text = w.Reset.Length == 0 ? "" : "renueva " + w.Reset;
+                card.Gauges[i].Set(w.Pct, w.Pct == null ? "--" : about + w.Pct + "% libre", fallback);
+                if (w.Pct != null) card.Gauges[i].Bar.Background = q.Stale ? Palette.Muted : Palette.Energy(w.Pct.Value);
+            }
+            card.Note.Text = q.Note;
+            card.Meta.Text = q.Detail;
+            card.Meta.Visibility = Show(count == 0);
+            card.Card.ToolTip = q.Help.Length == 0 ? null : q.Help;
         }
 
         // ------------------------------------------------------------ Bluetooth
