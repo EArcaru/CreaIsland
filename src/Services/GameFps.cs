@@ -55,8 +55,11 @@ namespace CreaIsland.Services
         private bool _skippedOutlier, _diagLogged;
         private int _polls;
 
+        private readonly bool _allowed = !StorePackage.Active || StorePackage.CanMeasureFps();
+
         public int? Read()
         {
+            if (!_allowed) return null;
             DateTime now = DateTime.UtcNow;
             if ((now - _barSync).TotalSeconds >= 60) { _barSync = now; SyncGameBar(); }
             if ((now - _procSync).TotalSeconds >= 4) { _procSync = now; SyncProcesses(); }
@@ -84,7 +87,7 @@ namespace CreaIsland.Services
                 if (g == fg) { pid = g; fps = f; source = "ETW-FG"; break; }
                 if (f > fps) { pid = g; fps = f; source = "ETW-BG"; }
             }
-            if (fps == 0)
+            if (fps == 0 && !StorePackage.Active)
             {
                 // Sin ETW (sin admin o juego protegido): ritmo de composicion de DWM.
                 fps = EtwFpsMonitor.ReadDwmTimingFps();

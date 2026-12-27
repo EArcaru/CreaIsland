@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- {NOMBRE}, {EDITOR}, {AUTOR} y {VERSION} los completa tools\crear-msix.ps1 con tienda\identidad.json -->
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap7="http://schemas.microsoft.com/appx/manifest/uap/windows10/7"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap uap7 desktop rescap">
+  <Identity Name="{NOMBRE}" Publisher="{EDITOR}" Version="{VERSION}" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>CreaIsland</DisplayName>
+    <PublisherDisplayName>{AUTOR}</PublisherDisplayName>
+    <Logo>imagenes\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.18362.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us" />
+    <Resource Language="es" />
+  </Resources>
+  <Applications>
+    <Application Id="CreaIsland" Executable="CreaIsland.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="CreaIsland" Description="CreaIsland" BackgroundColor="transparent"
+                          Square150x150Logo="imagenes\Square150x150Logo.png" Square44x44Logo="imagenes\Square44x44Logo.png" />
+      <Extensions>
+        <desktop:Extension Category="windows.startupTask" Executable="CreaIsland.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="CreaIslandInicio" Enabled="true" DisplayName="CreaIsland" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <uap7:Capability Name="globalMediaControl" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

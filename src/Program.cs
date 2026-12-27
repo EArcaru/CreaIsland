@@ -21,6 +21,9 @@ namespace CreaIsland
                 return 0;
             }
             bool createdNew;
+            try { using (Mutex.OpenExisting(@"Local\CustomAIMonitorDynamicIsland")) return 0; }
+            catch (WaitHandleCannotBeOpenedException) { }
+            catch (UnauthorizedAccessException) { return 0; } // la abrio la otra version, como administrador
             // Mismo nombre que la version PowerShell: nunca conviven las dos.
             using (var mutex = new Mutex(true, @"Local\CustomAIMonitorDynamicIsland", out createdNew))
             {

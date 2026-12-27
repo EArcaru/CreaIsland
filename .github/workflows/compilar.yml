@@ -58,6 +58,30 @@ jobs:
           path: |
             salida/*.log
             salida/icono-*.png
+  tienda:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Crear paquete de Microsoft Store
+        shell: powershell
+        run: ./tools/crear-msix.ps1
+      - name: Instalar y abrir el paquete
+        shell: powershell
+        run: ./tests/msix.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CreaIsland-Store
+          path: salida/CreaIsland.msix
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: registros-store
+          path: salida/msix-*.*
   borrador:
     # Solo prepara un borrador: publicarlo es decision de una persona.
     if: startsWith(github.ref, 'refs/tags/v')

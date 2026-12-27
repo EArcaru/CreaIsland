@@ -28,7 +28,7 @@ namespace CreaIsland.Services
 
         private readonly Dictionary<string, DateTime> _retryAfter = new Dictionary<string, DateTime>();
         private readonly GameFps _game = new GameFps();
-        private readonly bool _isAdmin = IsAdmin();
+        private readonly bool _isAdmin = !StorePackage.Active && IsAdmin(); // la version de la Store no trae libs
         private LhmReader _lhm;
         private System.Threading.Tasks.Task<LhmReader> _lhmLoading;
         private bool _cpuDiagLogged;

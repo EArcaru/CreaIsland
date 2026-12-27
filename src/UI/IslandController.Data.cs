@@ -97,6 +97,7 @@ namespace CreaIsland.UI
             };
             _tray.ConnectClaude += ConnectClaude;
             _tray.Support += OpenSupport;
+            _tray.AllowFps += AllowFps;
 
             _btPill = Find<Border>("CompactBtPill");
             _btIcon = Find<Path>("CompactBtIcon");
@@ -237,6 +238,20 @@ namespace CreaIsland.UI
             }
         }
 
+        // Solo en la version de la Store: un permiso de Windows, una vez, para medir FPS sin abrirse como administrador.
+        private static async void AllowFps()
+        {
+            if (System.Windows.Forms.MessageBox.Show(
+                Lang.T("Para medir los FPS, Windows pide que tu usuario esté en el grupo \"Usuarios del registro de rendimiento\".\n\nSe pedirá permiso de administrador una sola vez. ¿Continuar?", "To measure FPS, Windows requires your user to be in the \"Performance Log Users\" group.\n\nAdministrator permission is needed only once. Continue?"),
+                "CreaIsland", System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Question) != System.Windows.Forms.DialogResult.Yes) return;
+            bool ok = false;
+            try { ok = await System.Threading.Tasks.Task.Run(() => CreaIsland.Native.StorePackage.AllowFps()); }
+            catch (Exception ex) { Log.Once("AllowFps", ex); }
+            System.Windows.Forms.MessageBox.Show(ok
+                ? Lang.T("Listo. Cierra sesión en Windows y vuelve a entrar para ver los FPS.", "Done. Sign out of Windows and back in to see FPS.")
+                : Lang.T("No se pudo dar el permiso. No se cambió nada en la isla.", "The permission could not be granted. Nothing changed in the island."), "CreaIsland");
+        }
+
         private bool _connecting;
 
         private async void ConnectClaude()
@@ -246,6 +261,14 @@ namespace CreaIsland.UI
             try
             {
                 string exe = ClaudeCli.Find();
+                if (exe == null && CreaIsland.Native.StorePackage.Active) // la Store no permite instalar otros programas desde la app
+                {
+                    if (System.Windows.Forms.MessageBox.Show(
+                        Lang.T("Para ver el uso de Claude en vivo hace falta Claude Code, el programa oficial de Anthropic.\n\n¿Abrir su página para instalarlo? Después vuelve a pulsar Conectar.", "Live Claude usage needs Claude Code, the official Anthropic app.\n\nOpen its page to install it? Then click Connect again."),
+                        "CreaIsland", System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Question) == System.Windows.Forms.DialogResult.Yes)
+                        CreaIsland.Native.UserProcess.OpenUrl("https://code.claude.com/docs/en/setup");
+                    return;
+                }
                 if (exe == null && System.Windows.Forms.MessageBox.Show(
                     Lang.T("Para ver el uso de Claude en vivo hace falta Claude Code, el programa oficial de Anthropic.\n\n¿Instalarlo ahora con winget e iniciar sesión?", "Live Claude usage needs Claude Code, the official Anthropic app.\n\nInstall it now with winget and sign in?"),
                     "CreaIsland", System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Question) != System.Windows.Forms.DialogResult.Yes) return;
