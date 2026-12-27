@@ -11,4 +11,12 @@ If you find it useful, you can help like this:
 - **Report problems or ideas** in [Issues](https://github.com/EArcaru/CreaIsland/issues).
 
 ## Donations
-There are no active donation methods yet. When there are, they will be listed **only on this page**: do not trust any other page asking for money on behalf of CreaIsland.
+They are voluntary and do not unlock anything.
+
+**Binance Pay:** in the Binance app, choose to send by Pay ID and enter:
+
+```
+198143376
+```
+
+Donation methods are listed **only on this page**: do not trust any other page asking for money on behalf of CreaIsland. Nobody from CreaIsland will ask you for passwords or codes.
