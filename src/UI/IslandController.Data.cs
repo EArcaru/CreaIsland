@@ -1,0 +1,271 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using CreaIsland.Services;
+
+namespace CreaIsland.UI
+{
+    /// <summary>Pinta sistema, cuotas de IA, Bluetooth y volumen.</summary>
+    internal sealed partial class IslandController
+    {
+        private TextBlock _cCpu, _cRam, _cGpu, _cFps, _sysTemps, _cGemPct, _cCldPct, _cBtPct, _btCountText, _volPct;
+        private FrameworkElement _fpsGroup, _aiPill, _gemGroup, _cldGroup, _aiSep, _aiGrid, _volOverlay, _btCard;
+        private ColumnDefinition _gemCol, _aiGap, _cldCol;
+        private Border _sysCard, _btPill, _volBar;
+        private Path _btIcon;
+        private Panel _btList;
+        private Gauge _gCpu, _gRam, _gGpu, _gGem, _gCld;
+        private int _btCount;
+        private HwState _hw = new HwState();
+        private AiState _ai = new AiState();
+        private QuotaState _lastGemini, _lastClaude;
+        private bool? _antigravityOn, _claudeOn;
+
+        /// <summary>Barra + valor del panel expandido.</summary>
+        private sealed class Gauge
+        {
+            public FrameworkElement Track, Card;
+            public Border Bar;
+            public TextBlock Value, Title, Meta;
+
+            public void Set(int? pct, string text, double fallbackWidth)
+            {
+                double w = Track.ActualWidth > 20 ? Track.ActualWidth : fallbackWidth;
+                Bar.Width = pct == null ? 0 : Math.Round(w * pct.Value / 100.0);
+                Value.Text = text;
+            }
+        }
+
+        private void FindDataControls()
+        {
+            _cCpu = Find<TextBlock>("CompactCpuPct");
+            _cRam = Find<TextBlock>("CompactRamPct");
+            _cGpu = Find<TextBlock>("CompactGpuPct");
+            _cFps = Find<TextBlock>("CompactFpsVal");
+            _fpsGroup = Find<FrameworkElement>("CompactFpsGroup");
+            _sysTemps = Find<TextBlock>("DetailSystemTemps");
+            _sysCard = Find<Border>("DetailSystemCard");
+            _gCpu = SystemGauge("Cpu");
+            _gRam = SystemGauge("Ram");
+            _gGpu = SystemGauge("Gpu");
+
+            _aiPill = Find<FrameworkElement>("CompactAiPill");
+            _gemGroup = Find<FrameworkElement>("CompactGemGroup");
+            _cldGroup = Find<FrameworkElement>("CompactCldGroup");
+            _aiSep = Find<FrameworkElement>("CompactAiSep");
+            _cGemPct = Find<TextBlock>("CompactGeminiPct");
+            _cCldPct = Find<TextBlock>("CompactClaudePct");
+            _aiGrid = Find<FrameworkElement>("DetailAiGrid");
+            _gemCol = Find<ColumnDefinition>("DetailGeminiCol");
+            _aiGap = Find<ColumnDefinition>("DetailClaudeSpacerCol");
+            _cldCol = Find<ColumnDefinition>("DetailClaudeCol");
+            _gGem = AiGauge("Gemini");
+            _gCld = AiGauge("Claude");
+
+            _btPill = Find<Border>("CompactBtPill");
+            _btIcon = Find<Path>("CompactBtIcon");
+            _cBtPct = Find<TextBlock>("CompactBtPct");
+            _btCard = Find<FrameworkElement>("DetailBtCard");
+            _btCountText = Find<TextBlock>("DetailBtCount");
+            _btList = Find<Panel>("DetailBtList");
+
+            _volOverlay = Find<FrameworkElement>("CompactVolOverlay");
+            _volBar = Find<Border>("CompactVolBar");
+            _volPct = Find<TextBlock>("CompactVolPct");
+        }
+
+        private Gauge SystemGauge(string n)
+        {
+            return new Gauge { Track = Find<FrameworkElement>("Detail" + n + "Track"), Bar = Find<Border>("Detail" + n + "Bar"), Value = Find<TextBlock>("Detail" + n + "Val") };
+        }
+
+        private Gauge AiGauge(string n)
+        {
+            return new Gauge
+            {
+                Track = Find<FrameworkElement>("Detail" + n + "Track"),
+                Bar = Find<Border>("Detail" + n + "Bar"),
+                Value = Find<TextBlock>("Detail" + n + "Pct"),
+                Title = Find<TextBlock>("Detail" + n + "Title"),
+                Meta = Find<TextBlock>("Detail" + n + "Meta"),
+                Card = Find<FrameworkElement>("Detail" + n + "Card"),
+            };
+        }
+
+        // ------------------------------------------------------------ Sistema
+
+        private void ShowHardware()
+        {
+            HwState h = _hw;
+            _cCpu.Text = PctText(h.CpuPct);
+            _cRam.Text = PctText(h.RamPct);
+            _cGpu.Text = PctText(h.GpuPct);
+            bool fps = h.Fps > 0;
+            _fpsGroup.Visibility = Show(fps);
+            if (fps) _cFps.Text = h.Fps + " FPS";
+
+            var parts = new List<string>();
+            if (fps) parts.Add(h.Fps + " FPS");
+            if (h.CpuTempC != null) parts.Add("CPU " + h.CpuTempC + "\u00B0C");
+            if (h.GpuTempC != null) parts.Add("GPU " + h.GpuTempC + "\u00B0C");
+            parts.Add("\u2193 " + Speed(h.NetDownBps) + " \u2191 " + Speed(h.NetUpBps));
+            _sysTemps.Text = string.Join(" \u00B7 ", parts);
+
+            _gCpu.Set(h.CpuPct, PctText(h.CpuPct), 180);
+            _gGpu.Set(h.GpuPct, PctText(h.GpuPct), 180);
+            _gRam.Set(h.RamPct, h.RamUsedGb == null ? "-- / -- GB" : string.Format(CultureInfo.InvariantCulture, "{0:0.0} / {1:0} GB", h.RamUsedGb, h.RamTotalGb), 180);
+        }
+
+        private static string PctText(int? v) { return v == null ? "--%" : v + "%"; }
+
+        internal static string Speed(double? bps)
+        {
+            double v = bps ?? 0;
+            return v >= 1048576.0 ? (v / 1048576.0).ToString("0.0") + " MB/s" : (v / 1024.0).ToString("0") + " KB/s";
+        }
+
+        // ------------------------------------------------------------ Cuotas de IA
+
+        private async void RefreshAi()
+        {
+            if (_aiBusy) return;
+            _aiBusy = true;
+            try
+            {
+                AiState fresh = await System.Threading.Tasks.Task.Run(() => AiQuotaReader.ReadAsync());
+                fresh.Gemini = KeepLastValid(fresh.Gemini, ref _lastGemini);
+                fresh.Claude = KeepLastValid(fresh.Claude, ref _lastClaude);
+                _ai = fresh;
+                if (!_disposed) ShowAi();
+            }
+            catch (Exception ex) { Log.Once("Refresh.Ai", ex); }
+            finally { _aiBusy = false; }
+        }
+
+        // Ante un timeout se mantiene el ultimo valor bueno en vez de parpadear a "--".
+        private static QuotaState KeepLastValid(QuotaState fresh, ref QuotaState last)
+        {
+            if (fresh.Available) { last = fresh.Clone(); return fresh; }
+            return fresh.Visible && last != null ? last.Clone() : fresh;
+        }
+
+        private void SyncAiPresence()
+        {
+            bool ag = AiQuotaReader.IsRunning("Antigravity");
+            bool cld = AiQuotaReader.IsRunning("claude");
+            if (ag == _antigravityOn && cld == _claudeOn) return;
+            bool opened = (ag && _antigravityOn != true) || (cld && _claudeOn != true);
+            if (ag != _antigravityOn) _ai.Gemini = Presence(ag, _lastGemini, _ai.Gemini);
+            if (cld != _claudeOn) _ai.Claude = Presence(cld, _lastClaude, _ai.Claude);
+            _antigravityOn = ag;
+            _claudeOn = cld;
+            ShowAi();
+            RecenterLater();
+            if (opened) RefreshAi();
+        }
+
+        private static QuotaState Presence(bool on, QuotaState last, QuotaState current)
+        {
+            if (on && last != null) return last.Clone();
+            QuotaState s = current.Clone();
+            s.Visible = on;
+            if (!on) { s.Available = false; s.Percent = null; }
+            return s;
+        }
+
+        private void ShowAi()
+        {
+            bool gem = _ai.Gemini.Visible || _ai.Gemini.Available;
+            bool cld = _ai.Claude.Visible || _ai.Claude.Available;
+            _gemGroup.Visibility = _gGem.Card.Visibility = Show(gem);
+            _cldGroup.Visibility = _gCld.Card.Visibility = Show(cld);
+            _aiSep.Visibility = Show(gem && cld);
+            _aiPill.Visibility = _aiGrid.Visibility = Show(gem || cld);
+            _sysCard.Margin = new Thickness(0, gem || cld ? 7 : 0, 0, 0);
+            _gemCol.Width = gem ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            _cldCol.Width = cld ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            _aiGap.Width = new GridLength(gem && cld ? 8 : 0);
+
+            double fallback = gem && cld ? 165.0 : 320.0;
+            ShowQuota(_ai.Gemini, "Gemini", _cGemPct, _gGem, fallback);
+            ShowQuota(_ai.Claude, "Claude", _cCldPct, _gCld, fallback);
+
+            var parts = new List<string>();
+            if (gem) parts.Add("Gemini " + _cGemPct.Text);
+            if (cld) parts.Add("Claude " + _cCldPct.Text);
+            _tray.SetAiSummary(parts.Count == 0 ? "IA: Inactiva (bajo demanda)" : "IA: " + string.Join(" | ", parts) + " (" + _ai.UpdatedAt + ")");
+            UpdateExpandedHeight();
+        }
+
+        private static void ShowQuota(QuotaState q, string name, TextBlock compact, Gauge g, double fallback)
+        {
+            int? pct = q.Available ? q.Percent : null;
+            string text = pct == null ? "--" : pct + "%";
+            compact.Text = text;
+            g.Set(pct, text, fallback);
+            if (pct != null) g.Bar.Background = Palette.Energy(pct.Value);
+            g.Title.Text = pct == null ? name : name + " (" + q.Source + ")";
+            g.Meta.Text = q.Detail;
+        }
+
+        // ------------------------------------------------------------ Bluetooth
+
+        private void ShowBluetooth(List<BtDevice> devices)
+        {
+            _btCount = devices.Count;
+            _btPill.Visibility = _btCard.Visibility = Show(_btCount > 0);
+            _btList.Children.Clear();
+            if (_btCount > 0)
+            {
+                int min = devices.Min(d => d.Percent); // la pildora muestra el que esta mas bajo
+                _cBtPct.Text = min + "%";
+                _cBtPct.Foreground = _btIcon.Stroke = BatteryBrush(min);
+                _btPill.BorderBrush = min < 10 ? Palette.RedBorder : min < 20 ? Palette.AmberBorder : Palette.NormalBorder;
+                _btCountText.Text = _btCount == 1 ? "1 conectado" : _btCount + " conectados";
+                for (int i = 0; i < _btCount; i++) _btList.Children.Add(BatteryRow(devices[i], i == _btCount - 1));
+            }
+            UpdateExpandedHeight();
+        }
+
+        private static Brush BatteryBrush(int pct) { return pct < 10 ? Palette.Red : pct < 20 ? Palette.Amber : Palette.Normal; }
+
+        private static UIElement BatteryRow(BtDevice d, bool last)
+        {
+            Brush brush = BatteryBrush(d.Percent);
+            var row = new Grid { Margin = new Thickness(0, 0, 0, last ? 0 : 4) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(118) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
+
+            var name = new TextBlock { Text = d.Name, Foreground = Palette.Normal, FontFamily = Palette.SmallFont, FontSize = 9.5, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+            var bar = new Grid();
+            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.01, d.Percent), GridUnitType.Star) });
+            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.01, 100 - d.Percent), GridUnitType.Star) });
+            if (d.Percent > 0) bar.Children.Add(new Border { CornerRadius = new CornerRadius(2), Background = brush });
+            var track = new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = Palette.Track, Margin = new Thickness(6, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true, Child = bar };
+            var pct = new TextBlock { Text = d.Percent + "%", Foreground = brush, FontFamily = Palette.SmallFont, FontWeight = FontWeights.SemiBold, FontSize = 9.5, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(track, 1);
+            Grid.SetColumn(pct, 2);
+            row.Children.Add(name);
+            row.Children.Add(track);
+            row.Children.Add(pct);
+            return row;
+        }
+
+        // ------------------------------------------------------------ Volumen
+
+        private void ShowVolume(int pct, bool up)
+        {
+            _volPct.Text = pct >= 0 ? pct + "%" : up ? "+" : "-";
+            _volBar.Width = pct >= 0 ? Math.Round(96.0 * pct / 100.0) : 48;
+            _volOverlay.Visibility = Visibility.Visible;
+            _volumeTimer.Stop();
+            _volumeTimer.Start();
+        }
+    }
+}

@@ -3,3 +3,7 @@
 startup.log
 last_error.log
 config.json
+
+# Compilacion C#
+bin/
+obj/

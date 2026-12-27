@@ -1,0 +1,188 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using CreaIsland.Services;
+using CreaIsland.UI;
+
+namespace CreaIsland.Tests
+{
+    internal static class TestMain
+    {
+        private static int _failed, _total;
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            if (args.Length == 2 && args[0] == "demo") return Demo.Run(args[1]);
+            foreach (MethodInfo m in typeof(Checks).GetMethods(BindingFlags.Static | BindingFlags.Public))
+            {
+                try { m.Invoke(null, null); }
+                catch (TargetInvocationException ex) { _failed++; Console.WriteLine("ERROR " + m.Name + ": " + ex.InnerException); }
+            }
+            Console.WriteLine((_total - _failed) + "/" + _total + " comprobaciones correctas");
+            return _failed == 0 ? 0 : 1;
+        }
+
+        public static void Eq(object expected, object actual, string what)
+        {
+            _total++;
+            if (Equals(expected, actual)) return;
+            _failed++;
+            Console.WriteLine("FALLA " + what + ": esperado <" + expected + ">, obtenido <" + actual + ">");
+        }
+    }
+
+    internal static class Checks
+    {
+        private static QuotaState Apply(QuotaSummary s) { var q = new QuotaState(); s.ApplyTo(q, "x"); return q; }
+
+        public static void ClaudeUsage()
+        {
+            var q = Apply(AiQuotaReader.ParseClaudeUsage(Json.Parse("{\"five_hour\":{\"utilization\":37.0,\"resets_at\":null},\"seven_day\":{\"utilization\":80}}")));
+            TestMain.Eq(63, q.Percent, "Claude usa la ventana de 5h");
+            TestMain.Eq("7d: 20% disp.  |  5h: 63% disp.", q.Detail, "Detalle de Claude");
+            TestMain.Eq(false, Apply(AiQuotaReader.ParseClaudeUsage(Json.Parse("{}"))).Available, "Claude sin datos");
+        }
+
+        public static void ClaudeHistory()
+        {
+            var q = Apply(AiQuotaReader.ParseClaudeHistory(Json.Parse("{\"samples\":[{\"t\":200,\"u\":{\"fh\":10,\"sd\":50}},{\"t\":1000,\"u\":{\"fh\":25,\"sd\":60}}]}")));
+            TestMain.Eq(75, q.Percent, "Historial: usa la muestra mas reciente");
+        }
+
+        public static void Gemini()
+        {
+            var a = Apply(AiQuotaReader.ParseAntigravitySummary(Json.Parse("{\"response\":{\"groups\":[{\"displayName\":\"Gemini\",\"buckets\":[{\"window\":\"weekly\",\"remaining\":{\"remainingFraction\":0.4}},{\"window\":\"5h\",\"remaining\":{\"remainingFraction\":0.9}}]},{\"displayName\":\"Otro\",\"buckets\":[{\"window\":\"5h\",\"remainingFraction\":0.1}]}]}}")));
+            TestMain.Eq(90, a.Percent, "Antigravity 5h");
+            var m = Apply(AiQuotaReader.ParseAntigravityModels(Json.Parse("{\"clientModelConfigs\":[{\"label\":\"Gemini 3 Pro\",\"quotaInfo\":{\"remainingFraction\":0.5}},{\"label\":\"Gemini 3 Flash Lite\",\"quotaInfo\":{\"remainingFraction\":0.01}},{\"label\":\"Gemini 3 Flash\",\"quotaInfo\":{\"remainingFraction\":0.8}}]}")));
+            TestMain.Eq("Pro: 50% disp.  |  Flash: 80% disp.", m.Detail, "Modelos Antigravity");
+            var c = Apply(AiQuotaReader.ParseGeminiCli(Json.Parse("{\"buckets\":[{\"modelId\":\"gemini-pro\",\"remainingFraction\":0},{\"modelId\":\"gemini-flash-lite\",\"remainingFraction\":0.2}]}")));
+            TestMain.Eq(0, c.Percent, "Gemini CLI agotado");
+        }
+
+        public static void ResetTexts()
+        {
+            var now = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            TestMain.Eq("2h 5m", AiQuotaReader.FormatReset("2026-01-01T02:05:00Z", now), "Reset en horas");
+            TestMain.Eq("3d 1h", AiQuotaReader.FormatReset("2026-01-04T01:00:00+00:00", now), "Reset en dias");
+            TestMain.Eq("pronto", AiQuotaReader.FormatReset("2025-12-31T23:00:00Z", now), "Reset pasado");
+            TestMain.Eq("", AiQuotaReader.FormatReset("no es fecha", now), "Reset invalido");
+        }
+
+        public static void ConfigFile()
+        {
+            Config c = Config.Parse("{\r\n    \"Scale\":  1.15,\r\n    \"AlwaysVisible\":  true\r\n}"); // formato de la version PowerShell
+            TestMain.Eq(1.15, c.Scale, "Escala");
+            TestMain.Eq(true, c.AlwaysVisible, "Siempre visible");
+            TestMain.Eq(1.15, Config.Parse(c.ToJson()).Scale, "Guardar y leer");
+            TestMain.Eq(1.0, Config.Parse("{\"Scale\":9}").Scale, "Escala fuera de rango");
+        }
+
+        public static void Games()
+        {
+            var g = new GameFps();
+            Func<string, string, bool> isGame = (n, p) => g.IsGame(new GameFps.Proc { Name = n, Path = p });
+            TestMain.Eq(true, isGame("cs2", ""), "Juego conocido sin ruta");
+            TestMain.Eq(true, isGame("hades", @"D:\SteamLibrary\steamapps\common\Hades\hades.exe"), "Juego de Steam");
+            TestMain.Eq(false, isGame("steamwebhelper", @"C:\Steam\steamapps\common\x\steamwebhelper.exe"), "Overlay de Steam");
+            TestMain.Eq(false, isGame("notepad", @"C:\Windows\notepad.exe"), "App normal");
+            TestMain.Eq(100, g.Smooth(1, 100), "FPS inicial");
+            TestMain.Eq(100, g.Smooth(1, 10), "Pico aislado ignorado");
+            TestMain.Eq(68, g.Smooth(1, 10), "Caida sostenida aceptada");
+            TestMain.Eq(60, g.Smooth(2, 60), "Otro juego reinicia");
+        }
+
+        public static void Texts()
+        {
+            TestMain.Eq("Spotify", MediaServiceFactory.FriendlySource("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), "Spotify");
+            TestMain.Eq("vlc", MediaServiceFactory.FriendlySource(@"C:\VLC\vlc.exe"), "Nombre de exe");
+            TestMain.Eq("WH-1000XM4", BluetoothBattery.CleanName("LE_WH-1000XM4 Hands-Free AG"), "Nombre Bluetooth");
+            TestMain.Eq("3:05", IslandController.Time(TimeSpan.FromSeconds(185).Ticks), "Tiempo corto");
+            TestMain.Eq("1:00:09", IslandController.Time(TimeSpan.FromSeconds(3609).Ticks), "Tiempo largo");
+            TestMain.Eq(63, TrayMenu.Truncate(new string('a', 90), 63).Length, "Limite del tooltip");
+        }
+
+        public static void ArtQueries()
+        {
+            var q = AlbumArt.Queries(new MediaSnapshot { Source = "Spotify", Artist = "Queen", Title = "Radio Ga Ga (Official Video)" });
+            TestMain.Eq("Queen Radio Ga Ga", q.FirstOrDefault(), "Busqueda limpia");
+        }
+    }
+
+    /// <summary>Reproductor simulado para ver la isla sin Windows Media.</summary>
+    internal sealed class FakeMedia : IMediaService
+    {
+        public Task<MediaSnapshot> ReadAsync(Func<string, BitmapSource> cachedArt)
+        {
+            var s = new MediaSnapshot { HasSession = true, IsPlaying = true, Source = "Spotify", Title = "Bohemian Rhapsody", Artist = "Queen", Album = "A Night at the Opera", HasTimeline = true, EndTicks = TimeSpan.FromSeconds(355).Ticks, PosTicks = TimeSpan.FromSeconds(140).Ticks, TrackKey = "demo" };
+            var px = new byte[96 * 96 * 4];
+            for (int i = 0; i < px.Length; i += 4) { px[i] = 180; px[i + 1] = (byte)(i / 192 % 256); px[i + 2] = 120; px[i + 3] = 255; }
+            s.Thumb = BitmapSource.Create(96, 96, 96, 96, PixelFormats.Bgra32, null, px, 96 * 4);
+            s.Thumb.Freeze();
+            return Task.FromResult(s);
+        }
+        public Task ToggleAsync() { return Task.FromResult(0); }
+        public Task NextAsync() { return Task.FromResult(0); }
+        public Task PreviousAsync() { return Task.FromResult(0); }
+        public Task SeekAsync(long ticks) { return Task.FromResult(0); }
+        public Task SetRepeatAsync(bool track) { return Task.FromResult(0); }
+    }
+
+    internal static class Demo
+    {
+        private const BindingFlags Any = BindingFlags.Instance | BindingFlags.NonPublic;
+
+        public static int Run(string png)
+        {
+            LibsAssemblyResolver.Register();
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            using (var island = new IslandController(new FakeMedia()))
+            {
+                island.Start();
+                After(5, () =>
+                {
+                    Set(island, "_hw", new HwState { CpuPct = 23, RamPct = 61, GpuPct = 78, CpuTempC = 58, GpuTempC = 64, Fps = 144, RamUsedGb = 19.5, RamTotalGb = 32, NetDownBps = 5.2e6, NetUpBps = 3e5 });
+                    Set(island, "_ai", new AiState { UpdatedAt = "12:00", Gemini = new QuotaState { Available = true, Visible = true, Percent = 94, Source = "Antigravity", Detail = "5h: 94% disp." }, Claude = new QuotaState { Available = true, Visible = true, Percent = 22, Source = "Claude Code", Detail = "5h: 22% disp. (rst 1h 3m)" } });
+                    Call(island, "ShowBluetooth", new List<BtDevice> { new BtDevice { Name = "WH-1000XM4", Percent = 70 }, new BtDevice { Name = "MX Master 3", Percent = 15 } });
+                    Call(island, "ShowHardware");
+                    Call(island, "ShowAi");
+                    Save(island, png.Replace(".png", "-compacta.png"));
+                    Call(island, "Expand");
+                });
+                After(6, () => { Save(island, png); app.Shutdown(); });
+                app.Run();
+            }
+            return 0;
+        }
+
+        private static void After(double seconds, Action a)
+        {
+            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
+            t.Tick += (s, e) => { t.Stop(); a(); };
+            t.Start();
+        }
+
+        private static void Set(object o, string field, object value) { typeof(IslandController).GetField(field, Any).SetValue(o, value); }
+        private static object Call(object o, string method, params object[] args) { return typeof(IslandController).GetMethod(method, Any).Invoke(o, args); }
+
+        private static void Save(IslandController island, string png)
+        {
+            var w = (Window)typeof(IslandController).GetField("_window", Any).GetValue(island);
+            var root = (FrameworkElement)w.Content;
+            w.UpdateLayout();
+            var bmp = new RenderTargetBitmap((int)(root.ActualWidth * 2) + 2, (int)(root.ActualHeight * 2) + 2, 192, 192, PixelFormats.Pbgra32);
+            bmp.Render(root);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(bmp));
+            using (var fs = File.Create(png)) enc.Save(fs);
+            Console.WriteLine(png + " " + root.ActualWidth + "x" + root.ActualHeight + " en " + w.Left + "," + w.Top);
+        }
+    }
+}

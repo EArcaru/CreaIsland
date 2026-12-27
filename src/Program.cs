@@ -1,0 +1,58 @@
+using System;
+using System.Threading;
+using System.Windows;
+using CreaIsland.Native;
+using CreaIsland.Services;
+using CreaIsland.UI;
+
+namespace CreaIsland
+{
+    internal static class Program
+    {
+        [STAThread]
+        private static int Main()
+        {
+            bool createdNew;
+            // Mismo nombre que la version PowerShell: nunca conviven las dos.
+            using (var mutex = new Mutex(true, @"Local\CustomAIMonitorDynamicIsland", out createdNew))
+            {
+                if (!createdNew) return 0;
+                Log.Reset();
+                Log.Trace("Inicio v" + typeof(Program).Assembly.GetName().Version);
+                LibsAssemblyResolver.Register();
+                AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+                {
+                    var ex = e.ExceptionObject as Exception;
+                    if (ex != null) Log.Fatal(ex);
+                };
+                try
+                {
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    app.DispatcherUnhandledException += (s, e) =>
+                    {
+                        // Un fallo puntual de un widget no debe tumbar la isla.
+                        Log.Once("UI " + e.Exception.TargetSite, e.Exception);
+                        e.Handled = true;
+                    };
+                    using (var island = new IslandController(MediaServiceFactory.Create()))
+                    {
+                        island.Start();
+                        app.Run();
+                    }
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    Log.Fatal(ex);
+                    return 1;
+                }
+                finally
+                {
+                    AmdAdlReader.Shutdown();
+                    EtwFpsMonitor.Stop();
+                    mutex.ReleaseMutex();
+                }
+            }
+        }
+    }
+}

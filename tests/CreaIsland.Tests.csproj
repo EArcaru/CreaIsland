@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Pruebas sin dependencias: compila las mismas fuentes que la app.
+       CreaIsland.Tests.exe              ejecuta las comprobaciones
+       CreaIsland.Tests.exe demo a.png   dibuja la isla con datos simulados -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <LangVersion>latest</LangVersion>
+    <DebugType>none</DebugType>
+    <StartupObject>CreaIsland.Tests.TestMain</StartupObject>
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\src\**\*.cs" Exclude="..\src\bin\**;..\src\obj\**" LinkBase="src" />
+    <EmbeddedResource Include="..\src\UI\Island.xaml" LogicalName="Island.xaml" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.19041.2" />
+    <Reference Include="PresentationCore;PresentationFramework;WindowsBase;System.Xaml;System.Drawing;System.Windows.Forms;System.Management;System.Net.Http;System.Net.Http.WebRequest;System.Web.Extensions" />
+    <Reference Include="LibreHardwareMonitorLib"><HintPath>..\libs\LibreHardwareMonitorLib.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

@@ -1,0 +1,437 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
+using CreaIsland.Native;
+using CreaIsland.Services;
+using Microsoft.Win32;
+using Forms = System.Windows.Forms;
+
+namespace CreaIsland.UI
+{
+    /// <summary>Ventana de la isla: posicion, expansion, ocultado y temporizadores. Los datos se pintan en los otros parciales.</summary>
+    internal sealed partial class IslandController : IDisposable
+    {
+        private const double CollapsedHeight = 34.0;
+
+        private readonly Config _config = Config.Load();
+        private readonly Window _window;
+        private readonly Border _pill;
+        private readonly ScaleTransform _rootScale, _pillScale;
+        private readonly FrameworkElement _detail;
+        private readonly TrayMenu _tray = new TrayMenu();
+        private readonly MenuItem _ctxAlwaysVisible;
+        private readonly HardwareMonitor _hardware = new HardwareMonitor();
+        private readonly WallpaperTint _tint = new WallpaperTint();
+        private readonly List<DispatcherTimer> _timers = new List<DispatcherTimer>();
+        private readonly DispatcherTimer _collapseTimer, _volumeTimer;
+
+        private IntPtr _hwnd;
+        private Task _hwTask = Task.FromResult(0);
+        private bool _expanded, _autoHidden, _hoverRevealed, _userHidden, _userDragged, _disposed;
+        private bool _hwBusy, _btBusy, _aiBusy, _tintBusy;
+        private double _restTop = 8.0, _hideTop = -24.0, _expandedHeight = 136.0;
+
+        public IslandController(IMediaService media)
+        {
+            _media = media;
+            using (var xaml = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
+                _window = (Window)XamlReader.Load(xaml);
+            _pill = Find<Border>("PillBorder");
+            _rootScale = Find<ScaleTransform>("RootScale");
+            _pillScale = Find<ScaleTransform>("PillScale");
+            _detail = Find<FrameworkElement>("DetailPanel");
+            FindDataControls();
+
+            _collapseTimer = Timer(320, Collapse);
+            _volumeTimer = Timer(1500, () => { _volumeTimer.Stop(); _volOverlay.Visibility = Visibility.Collapsed; });
+
+            _ctxAlwaysVisible = ContextItem("CtxAlwaysVisible");
+            _ctxAlwaysVisible.Click += (s, e) => SetAlwaysVisible(_ctxAlwaysVisible.IsChecked, true);
+            ContextItem("CtxCenter").Click += (s, e) => Recenter();
+            ContextItem("CtxHide").Click += (s, e) => ToggleIsland();
+            ContextItem("CtxExit").Click += (s, e) => Exit();
+
+            _tray.ToggleIsland += ToggleIsland;
+            _tray.ToggleAlwaysVisible += () => SetAlwaysVisible(!_config.AlwaysVisible, true);
+            _tray.Center += Recenter;
+            _tray.ScaleSelected += scale => SetScale(scale, true);
+            _tray.RefreshAi += RefreshAi;
+            _tray.Exit += Exit;
+            WireMediaEvents();
+            WireWindowEvents();
+        }
+
+        public void Start()
+        {
+            SetScale(_config.Scale, false);
+            SetAlwaysVisible(_config.AlwaysVisible, false);
+            ShowMedia(MediaSnapshot.Empty);
+            SetMediaVisible(false, true);
+            ShowAi();
+            ShowBluetooth(new List<BtDevice>());
+            _window.Show();
+            RefreshTint();
+            RefreshMedia();
+            SyncAiPresence();
+            RefreshAi();
+            RefreshHardware();
+            RefreshBluetooth();
+
+            Every(80, AutoHideTick);
+            Every(1200, RefreshMedia);
+            Every(2000, () => { RefreshHardware(); SyncAiPresence(); });
+            Every(10000, RefreshTint);
+            Every(15000, RefreshBluetooth);
+            Every(60000, RefreshAi);
+        }
+
+        // ------------------------------------------------------------ Eventos de ventana
+
+        private void WireWindowEvents()
+        {
+            _window.SourceInitialized += (s, e) =>
+            {
+                _hwnd = new WindowInteropHelper(_window).Handle;
+                IslandWin32.HideFromAltTab(_hwnd);
+                IslandWin32.DisableDwmWindowChrome(_hwnd);
+            };
+            _window.SizeChanged += (s, e) => { if (e.WidthChanged && !_userDragged) PlaceTopCenter(false); };
+            _window.ContentRendered += (s, e) => { PlaceTopCenter(true); Log.Trace("Isla visible: hwnd=" + _hwnd + " left=" + _window.Left + " top=" + _window.Top + " ancho=" + _window.ActualWidth); };
+            _window.Closed += (s, e) => Exit();
+            SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
+
+            _pill.MouseEnter += (s, e) => Expand();
+            _pill.MouseLeave += (s, e) => _collapseTimer.Start();
+            _pill.MouseLeftButtonDown += (s, e) =>
+            {
+                if (e.Handled || e.ButtonState != MouseButtonState.Pressed) return;
+                _userDragged = true;
+                _window.DragMove();
+            };
+            _window.PreviewMouseWheel += (s, e) =>
+            {
+                if (_autoHidden) return;
+                e.Handled = true;
+                ShowVolume(CoreAudioVolume.StepVolume(e.Delta > 0 ? 2 : -2), e.Delta > 0);
+            };
+        }
+
+        private void OnDisplayChanged(object sender, EventArgs e)
+        {
+            _window.Dispatcher.BeginInvoke(new Action(() => { if (!_userDragged) PlaceTopCenter(!_autoHidden); }), DispatcherPriority.Loaded);
+        }
+
+        // ------------------------------------------------------------ Posicion y escala
+
+        private void PlaceTopCenter(bool forceTop)
+        {
+            var wa = Forms.Screen.PrimaryScreen.WorkingArea;
+            Matrix dpi = DeviceTransform();
+            double top = wa.Top / dpi.M22;
+            double width = _window.ActualWidth > 0 ? _window.ActualWidth : 460.0;
+            _restTop = Math.Round(top + 8.0);
+            _hideTop = Math.Round(top - 24.0);
+            if (forceTop && !_autoHidden)
+            {
+                _window.BeginAnimation(Window.TopProperty, null);
+                _window.Top = _restTop;
+            }
+            _window.Left = Math.Round(wa.Left / dpi.M11 + (wa.Width / dpi.M11 - width) / 2.0);
+        }
+
+        private Matrix DeviceTransform()
+        {
+            PresentationSource src = PresentationSource.FromVisual(_window);
+            return src != null && src.CompositionTarget != null ? src.CompositionTarget.TransformToDevice : Matrix.Identity;
+        }
+
+        private void Recenter()
+        {
+            _userDragged = false;
+            PlaceTopCenter(true);
+        }
+
+        private void RecenterLater()
+        {
+            if (_userDragged) return;
+            _window.Dispatcher.BeginInvoke(new Action(() => PlaceTopCenter(!_autoHidden)), DispatcherPriority.Loaded);
+        }
+
+        private void SetScale(double scale, bool persist)
+        {
+            _config.Scale = scale;
+            _rootScale.ScaleX = _rootScale.ScaleY = scale;
+            _tray.SetScale(scale);
+            _userDragged = false;
+            RecenterLater();
+            if (persist) _config.Save();
+        }
+
+        private void SetAlwaysVisible(bool on, bool persist)
+        {
+            _config.AlwaysVisible = on;
+            string label = on ? "\u2713 Siempre visible (Fijo): Activado" : "Siempre visible (Fijo): Desactivado";
+            _tray.SetAlwaysVisible(label, on);
+            _ctxAlwaysVisible.Header = label;
+            _ctxAlwaysVisible.IsChecked = on;
+            if (persist) _config.Save(); // el siguiente ciclo de AutoHideTick aplica el cambio
+        }
+
+        private void ToggleIsland()
+        {
+            _userHidden = _window.IsVisible;
+            if (_userHidden) _window.Hide();
+            else
+            {
+                _window.Show();
+                SetAutoHidden(false);
+            }
+            _tray.SetHidden(_userHidden);
+        }
+
+        // ------------------------------------------------------------ Expandir / contraer
+
+        private void Expand()
+        {
+            _collapseTimer.Stop();
+            if (_autoHidden || _expanded) return;
+            _expanded = true;
+            _detail.Visibility = Visibility.Visible;
+            // Las barras miden su ancho real recien cuando el panel ya tiene layout.
+            _window.Dispatcher.BeginInvoke(new Action(() => { ShowAi(); ShowHardware(); }), DispatcherPriority.Loaded);
+            _pill.BeginAnimation(FrameworkElement.HeightProperty, Anim(_expandedHeight, 180, new CubicEase { EasingMode = EasingMode.EaseOut }));
+        }
+
+        private void Collapse()
+        {
+            _collapseTimer.Stop();
+            if (!_expanded) return;
+            _expanded = false;
+            DoubleAnimation a = Anim(CollapsedHeight, 170, new CubicEase { EasingMode = EasingMode.EaseInOut });
+            a.Completed += (s, e) => { if (!_expanded) _detail.Visibility = Visibility.Collapsed; };
+            _pill.BeginAnimation(FrameworkElement.HeightProperty, a);
+        }
+
+        private void UpdateExpandedHeight()
+        {
+            double h = 136.0;
+            if (_mediaSection.Visibility == Visibility.Visible)
+            {
+                h += 40.0;
+                if (_seekRow.Visibility == Visibility.Visible) h += 18.0;
+            }
+            if (_aiGrid.Visibility == Visibility.Visible) h += 66.0;
+            if (_btCount > 0) h += 36.0 + _btCount * 19.0;
+            if (h == _expandedHeight) return;
+            _expandedHeight = h;
+            if (!_expanded) return;
+            _pill.BeginAnimation(FrameworkElement.HeightProperty, null);
+            _pill.Height = h;
+        }
+
+        // ------------------------------------------------------------ Ocultado inteligente
+
+        private void AutoHideTick()
+        {
+            if (_userHidden || _hwnd == IntPtr.Zero) return;
+            Matrix dpi = DeviceTransform();
+            double width = _window.ActualWidth > 0 ? _window.ActualWidth : 460.0 * _config.Scale;
+            int left = (int)Math.Floor(_window.Left * dpi.M11 - 6);
+            int right = (int)Math.Ceiling((_window.Left + width) * dpi.M11 + 6);
+            int top = (int)Math.Floor(_restTop * dpi.M22 - 6);
+            int bottom = (int)Math.Ceiling((_restTop + CollapsedHeight * _config.Scale) * dpi.M22 + 6);
+            var mon = Forms.Screen.FromPoint(new System.Drawing.Point((left + right) / 2, Math.Max(0, top + 10))).Bounds;
+
+            // Pantalla completa: siempre oculta y sin reaccionar al mouse, incluso con "Siempre visible".
+            if (IslandWin32.IsForegroundFullscreen(_hwnd, mon.Left, mon.Top, mon.Right, mon.Bottom))
+            {
+                _hoverRevealed = false;
+                SetAutoHidden(true);
+                return;
+            }
+            if (_config.AlwaysVisible || !IslandWin32.ShouldAutoHide(_hwnd, mon.Left, mon.Top, mon.Right, mon.Bottom, left, top, right, bottom))
+            {
+                _hoverRevealed = false;
+                Reveal();
+                return;
+            }
+
+            // Una ventana ocupa la franja superior: la isla solo asoma al tocar el borde de la pantalla.
+            int[] cur = IslandWin32.GetCursorPosition();
+            bool inColumn = cur[0] >= left - 12 && cur[0] <= right + 12 && cur[1] >= mon.Top;
+            if (_autoHidden)
+            {
+                if (!inColumn || cur[1] > mon.Top + 12) return;
+                _hoverRevealed = true;
+                Reveal();
+                return;
+            }
+            if (_hoverRevealed)
+            {
+                double h = _expanded ? _expandedHeight : CollapsedHeight;
+                if ((inColumn && cur[1] <= (_restTop + h * _config.Scale) * dpi.M22 + 12) || _pill.IsMouseOver) { Reveal(); return; }
+                _hoverRevealed = false;
+            }
+            SetAutoHidden(true);
+        }
+
+        private void Reveal()
+        {
+            SetAutoHidden(false);
+            IslandWin32.AssertTopMost(_hwnd);
+        }
+
+        private void SetAutoHidden(bool hide)
+        {
+            if (_autoHidden == hide) return;
+            _autoHidden = hide;
+            _window.IsHitTestVisible = !hide;
+            IslandWin32.SetClickThrough(_hwnd, hide);
+            if (hide)
+            {
+                Collapse();
+                var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+                _window.BeginAnimation(Window.TopProperty, Anim(_hideTop, 120, ease));
+                _window.BeginAnimation(UIElement.OpacityProperty, Anim(0.0, 120, ease));
+                AnimatePill(Anim(0.86, 120, ease));
+                return;
+            }
+            var back = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.2 };
+            DoubleAnimation top = Anim(_restTop, 160, back);
+            top.From = _hideTop;
+            top.Completed += (s, e) =>
+            {
+                // Soltar la animacion: si no, retiene Top y la isla no se puede arrastrar en vertical.
+                if (_autoHidden) return;
+                _window.BeginAnimation(Window.TopProperty, null);
+                _window.Top = _restTop;
+            };
+            _window.BeginAnimation(Window.TopProperty, top);
+            DoubleAnimation sc = Anim(1.0, 160, back);
+            sc.From = 0.86;
+            AnimatePill(sc);
+            _window.BeginAnimation(UIElement.OpacityProperty, Anim(1.0, 160, new CubicEase { EasingMode = EasingMode.EaseOut }));
+        }
+
+        private void AnimatePill(DoubleAnimation a)
+        {
+            _pillScale.BeginAnimation(ScaleTransform.ScaleXProperty, a);
+            _pillScale.BeginAnimation(ScaleTransform.ScaleYProperty, a);
+        }
+
+        // ------------------------------------------------------------ Refrescos en segundo plano
+
+        private async void RefreshHardware()
+        {
+            if (_hwBusy) return;
+            _hwBusy = true;
+            try
+            {
+                Task<HwState> t = Task.Run(() => _hardware.Read());
+                _hwTask = t;
+                _hw = await t;
+                if (!_disposed) ShowHardware();
+            }
+            catch (Exception ex) { Log.Once("Refresh.Hw", ex); }
+            finally { _hwBusy = false; }
+        }
+
+        private async void RefreshBluetooth()
+        {
+            if (_btBusy) return;
+            _btBusy = true;
+            try
+            {
+                List<BtDevice> list = await Task.Run(() => BluetoothBattery.Read());
+                if (!_disposed) ShowBluetooth(list);
+            }
+            catch (Exception ex) { Log.Once("Refresh.Bt", ex); }
+            finally { _btBusy = false; }
+        }
+
+        private async void RefreshTint()
+        {
+            if (_tintBusy) return;
+            _tintBusy = true;
+            try
+            {
+                double[] c = await Task.Run(() => _tint.ReadIfChanged());
+                if (c != null && !_disposed) ApplyTint(c);
+            }
+            catch (Exception ex) { Log.Once("Refresh.Tint", ex); }
+            finally { _tintBusy = false; }
+        }
+
+        // Fondo negro carbon con ~12% del color del wallpaper y un borde superior con ~28%.
+        private void ApplyTint(double[] c)
+        {
+            var bg = new SolidColorBrush(Color.FromArgb(0xDD, Mix(8, c[0], 0.12), Mix(8, c[1], 0.12), Mix(10, c[2], 0.12)));
+            bg.Freeze();
+            _pill.Background = bg;
+            var border = new LinearGradientBrush(
+                Color.FromArgb(0x2E, Mix(255, c[0], 0.28), Mix(255, c[1], 0.28), Mix(255, c[2], 0.28)),
+                Color.FromArgb(0x0F, 0xFF, 0xFF, 0xFF), 90.0);
+            border.Freeze();
+            _pill.BorderBrush = border;
+        }
+
+        private static byte Mix(double basis, double tint, double ratio)
+        {
+            return (byte)Math.Max(0, Math.Min(255, Math.Round(basis * (1 - ratio) + tint * ratio)));
+        }
+
+        // ------------------------------------------------------------ Utilidades
+
+        private T Find<T>(string name) where T : class
+        {
+            var c = _window.FindName(name) as T;
+            if (c == null) throw new InvalidOperationException("Island.xaml: falta el control " + name);
+            return c;
+        }
+
+        private MenuItem ContextItem(string name)
+        {
+            return _pill.ContextMenu.Items.OfType<MenuItem>().First(m => m.Name == name);
+        }
+
+        private static DoubleAnimation Anim(double to, int ms, IEasingFunction ease)
+        {
+            return new DoubleAnimation(to, new Duration(TimeSpan.FromMilliseconds(ms))) { EasingFunction = ease };
+        }
+
+        private DispatcherTimer Timer(int ms, Action tick)
+        {
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            t.Tick += (s, e) => tick();
+            _timers.Add(t);
+            return t;
+        }
+
+        private void Every(int ms, Action tick) { Timer(ms, tick).Start(); }
+
+        private static Visibility Show(bool visible) { return visible ? Visibility.Visible : Visibility.Collapsed; }
+
+        private void Exit() { Application.Current.Shutdown(); }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
+            foreach (DispatcherTimer t in _timers) t.Stop();
+            _tray.Dispose();
+            // Solo cerrar el driver de sensores cuando la lectura en curso haya terminado.
+            if (((IAsyncResult)_hwTask).AsyncWaitHandle.WaitOne(4000)) _hardware.Dispose();
+        }
+    }
+}
