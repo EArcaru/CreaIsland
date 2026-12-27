@@ -14,10 +14,10 @@ namespace CreaIsland.UI
         private readonly NotifyIcon _tray = new NotifyIcon();
         private readonly ContextMenuStrip _menu = new ContextMenuStrip { BackColor = Back, ForeColor = Color.White, ShowImageMargin = false };
         private readonly Icon _playing = CreateIcon(true), _paused = CreateIcon(false);
-        private readonly ToolStripMenuItem _track, _ai, _play, _toggle, _top;
+        private readonly ToolStripMenuItem _track, _ai, _play, _toggle, _top, _onlineArt;
         private readonly List<ToolStripMenuItem> _sizes = new List<ToolStripMenuItem>();
 
-        public event Action PlayPause, Next, Previous, ToggleIsland, ToggleAlwaysVisible, Center, RefreshAi, Exit;
+        public event Action PlayPause, Next, Previous, ToggleIsland, ToggleAlwaysVisible, ToggleOnlineArt, Center, RefreshAi, Exit;
         public event Action<double> ScaleSelected;
 
         public TrayMenu()
@@ -42,6 +42,7 @@ namespace CreaIsland.UI
             AddSize(size, "Extra Grande (130%)", 1.30);
             Item("Centrar arriba", () => Center());
             Item("Actualizar cuotas IA ahora", () => RefreshAi());
+            _onlineArt = Item("", () => ToggleOnlineArt());
             _menu.Items.Add(new ToolStripSeparator());
             Item("Salir", () => Exit());
 
@@ -85,6 +86,7 @@ namespace CreaIsland.UI
         public void SetAiSummary(string text) { _ai.Text = text; }
         public void SetHidden(bool hidden) { _toggle.Text = hidden ? "Mostrar CreaIsland" : "Ocultar CreaIsland"; }
         public void SetAlwaysVisible(string label, bool on) { _top.Text = label; _top.Checked = on; }
+        public void SetOnlineArt(bool on) { _onlineArt.Text = "Caratulas de internet: " + (on ? "Activado" : "Desactivado"); }
         public void SetScale(double scale) { foreach (var i in _sizes) i.Checked = Math.Abs((double)i.Tag - scale) < 0.01; }
 
         internal static string Truncate(string text, int max)

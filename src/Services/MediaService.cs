@@ -16,7 +16,7 @@ namespace CreaIsland.Services
     {
         public static readonly MediaSnapshot Empty = new MediaSnapshot();
         public bool HasSession, IsPlaying, HasTimeline;
-        public string Source = "", Title = "", Artist = "", Album = "", TrackKey = "";
+        public string AppId = "", Source = "", Title = "", Artist = "", Album = "", TrackKey = "";
         public BitmapSource Thumb;
         public long StartTicks, EndTicks, PosTicks;
     }
@@ -105,6 +105,7 @@ namespace CreaIsland.Services
             {
                 HasSession = true,
                 IsPlaying = playing,
+                AppId = session.SourceAppUserModelId ?? "",
                 Source = source,
                 Title = props.Title.Trim(),
                 Artist = artist,

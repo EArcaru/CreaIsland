@@ -80,7 +80,7 @@ namespace CreaIsland.UI
                 if (_disposed) return;
                 if (snap.Thumb != null) _art.Store(snap.TrackKey, snap.Thumb);
                 ShowMedia(snap);
-                if (snap.HasSession && snap.Thumb == null) LookupArt(snap);
+                if (_config.OnlineArt && snap.HasSession && snap.Thumb == null) LookupArt(snap);
             }
             catch (Exception ex) { Log.Once("Refresh.Media", ex); }
             finally { _mediaBusy = false; }

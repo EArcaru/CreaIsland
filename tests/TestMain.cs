@@ -20,12 +20,14 @@ namespace CreaIsland.Tests
         [STAThread]
         private static int Main(string[] args)
         {
+            if (args.Length == 7 && args[0] == "ventana") return FullscreenChecks.Window(args);
             if (args.Length == 2 && args[0] == "demo") return Demo.Run(args[1]);
             foreach (MethodInfo m in typeof(Checks).GetMethods(BindingFlags.Static | BindingFlags.Public))
             {
                 try { m.Invoke(null, null); }
                 catch (TargetInvocationException ex) { _failed++; Console.WriteLine("ERROR " + m.Name + ": " + ex.InnerException); }
             }
+            FullscreenChecks.Run();
             Console.WriteLine((_total - _failed) + "/" + _total + " comprobaciones correctas");
             return _failed == 0 ? 0 : 1;
         }
@@ -48,6 +50,8 @@ namespace CreaIsland.Tests
             var q = Apply(AiQuotaReader.ParseClaudeUsage(Json.Parse("{\"five_hour\":{\"utilization\":37.0,\"resets_at\":null},\"seven_day\":{\"utilization\":80}}")));
             TestMain.Eq(63, q.Percent, "Claude usa la ventana de 5h");
             TestMain.Eq("7d: 20% disp.  |  5h: 63% disp.", q.Detail, "Detalle de Claude");
+            TestMain.Eq(99, Apply(AiQuotaReader.ParseClaudeUsage(Json.Parse("{\"five_hour\":{\"utilization\":1.0}}"))).Percent, "1% usado deja 99%");
+            TestMain.Eq(100, Apply(AiQuotaReader.ParseClaudeUsage(Json.Parse("{\"five_hour\":{\"utilization\":0.4}}"))).Percent, "0.4% usado");
             TestMain.Eq(false, Apply(AiQuotaReader.ParseClaudeUsage(Json.Parse("{}"))).Available, "Claude sin datos");
         }
 
@@ -113,6 +117,54 @@ namespace CreaIsland.Tests
         {
             var q = AlbumArt.Queries(new MediaSnapshot { Source = "Spotify", Artist = "Queen", Title = "Radio Ga Ga (Official Video)" });
             TestMain.Eq("Queen Radio Ga Ga", q.FirstOrDefault(), "Busqueda limpia");
+            Func<string, string, string, int> count = (src, app, artist) => AlbumArt.Queries(new MediaSnapshot { Source = src, AppId = app, Artist = artist, Title = "Algo privado" }).Count;
+            TestMain.Eq(0, count("YouTube", "MSEdge", "Canal"), "Video de YouTube no sale a internet");
+            TestMain.Eq(0, count("Chrome", "Chrome", "Sitio"), "Video del navegador no sale a internet");
+            TestMain.Eq(0, count("vlc", "vlc.exe", "Alguien"), "Archivo de VLC no sale a internet");
+            TestMain.Eq(0, count("YT Music", "MSEdge", "YT Music"), "Sin artista no hay busqueda");
+            TestMain.Eq(2, count("App", "AppleInc.AppleMusicWin_x!App", "Queen"), "Apple Music si");
+        }
+    }
+
+    /// <summary>La isla no debe asomar sobre un juego a pantalla completa. Usa ventanas reales de otro proceso.</summary>
+    internal static class FullscreenChecks
+    {
+        public static int Window(string[] a)
+        {
+            var app = new Application();
+            var w = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.Manual, Left = int.Parse(a[1]), Top = int.Parse(a[2]), Width = int.Parse(a[3]), Height = int.Parse(a[4]), Topmost = a[5] == "1", ShowInTaskbar = true };
+            w.Loaded += (s, e) => w.Activate();
+            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(int.Parse(a[6])) };
+            t.Tick += (s, e) => app.Shutdown();
+            t.Start();
+            return app.Run(w);
+        }
+
+        private static System.Diagnostics.Process Open(int x, int y, int w, int h)
+        {
+            var p = System.Diagnostics.Process.Start(Assembly.GetExecutingAssembly().Location, "ventana " + x + " " + y + " " + w + " " + h + " 0 25");
+            System.Threading.Thread.Sleep(2500);
+            return p;
+        }
+
+        public static void Run()
+        {
+            var mon = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+            int cx = mon.Width / 2;
+            Func<bool> below = () => Native.IslandWin32.IsFullscreenBelowIsland(mon.Left, mon.Top, mon.Right, mon.Bottom, cx - 230, cx + 230, 48);
+            var opened = new List<System.Diagnostics.Process>();
+            try
+            {
+                TestMain.Eq(false, below(), "Escritorio libre");
+                opened.Add(Open(0, 0, mon.Width, mon.Height));
+                TestMain.Eq(true, below(), "Juego a pantalla completa");
+                opened.Add(Open(0, mon.Height - 300, 400, 300)); // el foco pasa a otra ventana que no tapa la zona de la isla
+                TestMain.Eq(false, Native.IslandWin32.IsForegroundFullscreen(IntPtr.Zero, mon.Left, mon.Top, mon.Right, mon.Bottom), "El juego ya no es la ventana activa");
+                TestMain.Eq(true, below(), "Juego sin foco: la isla sigue oculta");
+                opened.Add(Open(cx - 400, 0, 800, 600)); // una ventana normal encima del juego
+                TestMain.Eq(false, below(), "Ventana normal encima del juego");
+            }
+            finally { foreach (var p in opened) { if (!p.HasExited) p.Kill(); } }
         }
     }
 

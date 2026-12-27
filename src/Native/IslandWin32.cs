@@ -88,6 +88,7 @@ namespace CreaIsland.Native
         public const uint SWP_SHOWWINDOW = 0x0040;
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_LAYERED = 0x00080000;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_APPWINDOW = 0x00040000;
         private const int WS_EX_NOACTIVATE = 0x08000000;
@@ -107,7 +108,8 @@ namespace CreaIsland.Native
         public static void HideFromAltTab(IntPtr hWnd) {
             if (hWnd == IntPtr.Zero) return;
             int exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
-            int newStyle = (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+            // NOACTIVATE: un clic en la isla nunca le quita el foco a un juego.
+            int newStyle = (exStyle | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & ~WS_EX_APPWINDOW;
             if (newStyle != exStyle) {
                 SetWindowLong(hWnd, GWL_EXSTYLE, newStyle);
             }
@@ -154,6 +156,53 @@ namespace CreaIsland.Native
             // Condicion B: pantalla completa real (ancho y alto >= 100% del monitor, tolerancia 2px)
             return (winW >= monW - 2 && winH >= monH - 2 && r.Left <= monLeft + 2 && r.Top <= monTop + 2);
         }
+
+        /// <summary>
+        /// Hay una ventana a pantalla completa justo debajo de la isla, aunque no sea la activa
+        /// (juego en este monitor y foco en Discord en el otro). Recorre las ventanas de arriba abajo:
+        /// decide la primera real que ocupa la zona de la isla.
+        /// </summary>
+        public static bool IsFullscreenBelowIsland(int monLeft, int monTop, int monRight, int monBottom, int left, int right, int bottom) {
+            bool fullscreen = false;
+            EnumWindows((hWnd, lParam) => {
+                if (!IsWindowVisible(hWnd) || IsIconic(hWnd)) return true;
+                RECT r;
+                if (!GetWindowRect(hWnd, out r)) return true;
+                if (r.Left >= right || r.Right <= left || r.Top >= bottom || r.Bottom <= monTop) return true;
+
+                // Overlays (NVIDIA, Discord, Steam) cubren la pantalla siempre: no cuentan.
+                int ex = GetWindowLong(hWnd, GWL_EXSTYLE);
+                if ((ex & (WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) return true;
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (pid == OwnProcessId) return true;
+                int cloaked;
+                if (DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked != 0) return true;
+                StringBuilder sb = new StringBuilder(128);
+                GetClassName(hWnd, sb, sb.Capacity);
+                if (IgnoredClasses.Contains(sb.ToString())) return true;
+
+                fullscreen = r.Left <= monLeft + 2 && r.Top <= monTop + 2 && r.Right >= monRight - 2 && r.Bottom >= monBottom - 2;
+                return false;
+            }, IntPtr.Zero);
+            return fullscreen;
+        }
+
+        /// <summary>Se pulso un boton del mouse fuera de las ventanas de este proceso.</summary>
+        public static bool ClickedOutside() {
+            bool pressed = (GetAsyncKeyState(1) | GetAsyncKeyState(2)) != 0; // incluye clics cortos entre dos consultas
+            POINT p;
+            if (!pressed || !GetCursorPos(out p)) return false;
+            uint pid;
+            GetWindowThreadProcessId(WindowFromPoint(p), out pid);
+            return pid != OwnProcessId;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int key);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(POINT p);
 
         public static void DisableDwmWindowChrome(IntPtr hWnd) {
             if (hWnd == IntPtr.Zero) return;

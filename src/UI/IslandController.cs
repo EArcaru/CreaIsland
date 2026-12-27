@@ -35,7 +35,9 @@ namespace CreaIsland.UI
         private readonly List<DispatcherTimer> _timers = new List<DispatcherTimer>();
         private readonly DispatcherTimer _collapseTimer, _volumeTimer;
 
-        private IntPtr _hwnd;
+        private IntPtr _hwnd, _lastForeground;
+        private int _lastBelowCheck;
+        private bool _fullscreenBelow;
         private Task _hwTask = Task.FromResult(0);
         private bool _expanded, _autoHidden, _hoverRevealed, _userHidden, _userDragged, _disposed;
         private bool _hwBusy, _btBusy, _aiBusy, _tintBusy;
@@ -66,6 +68,13 @@ namespace CreaIsland.UI
             _tray.Center += Recenter;
             _tray.ScaleSelected += scale => SetScale(scale, true);
             _tray.RefreshAi += RefreshAi;
+            _tray.SetOnlineArt(_config.OnlineArt);
+            _tray.ToggleOnlineArt += () =>
+            {
+                _config.OnlineArt = !_config.OnlineArt;
+                _config.Save();
+                _tray.SetOnlineArt(_config.OnlineArt);
+            };
             _tray.Exit += Exit;
             WireMediaEvents();
             WireWindowEvents();
@@ -191,11 +200,7 @@ namespace CreaIsland.UI
         {
             _userHidden = _window.IsVisible;
             if (_userHidden) _window.Hide();
-            else
-            {
-                _window.Show();
-                SetAutoHidden(false);
-            }
+            else _window.Show(); // AutoHideTick decide si asoma: nunca encima de un juego
             _tray.SetHidden(_userHidden);
         }
 
@@ -253,12 +258,16 @@ namespace CreaIsland.UI
             var mon = Forms.Screen.FromPoint(new System.Drawing.Point((left + right) / 2, Math.Max(0, top + 10))).Bounds;
 
             // Pantalla completa: siempre oculta y sin reaccionar al mouse, incluso con "Siempre visible".
-            if (IslandWin32.IsForegroundFullscreen(_hwnd, mon.Left, mon.Top, mon.Right, mon.Bottom))
+            if (IsFullscreen(mon, left, right, bottom))
             {
                 _hoverRevealed = false;
+                _pill.ContextMenu.IsOpen = false;
                 SetAutoHidden(true);
                 return;
             }
+            // La isla no toma el foco, asi que WPF no se entera de los clics en otras ventanas.
+            if (_pill.ContextMenu.IsOpen && IslandWin32.ClickedOutside()) _pill.ContextMenu.IsOpen = false;
+
             if (_config.AlwaysVisible || !IslandWin32.ShouldAutoHide(_hwnd, mon.Left, mon.Top, mon.Right, mon.Bottom, left, top, right, bottom))
             {
                 _hoverRevealed = false;
@@ -283,6 +292,20 @@ namespace CreaIsland.UI
                 _hoverRevealed = false;
             }
             SetAutoHidden(true);
+        }
+
+        private bool IsFullscreen(System.Drawing.Rectangle mon, int left, int right, int bottom)
+        {
+            if (IslandWin32.IsForegroundFullscreen(_hwnd, mon.Left, mon.Top, mon.Right, mon.Bottom)) return true;
+            // Recorrer ventanas cuesta mas: al cambiar la ventana activa o cada 400 ms.
+            IntPtr fg = IslandWin32.GetForegroundWindow();
+            if (fg != _lastForeground || Environment.TickCount - _lastBelowCheck >= 400)
+            {
+                _lastForeground = fg;
+                _lastBelowCheck = Environment.TickCount;
+                _fullscreenBelow = IslandWin32.IsFullscreenBelowIsland(mon.Left, mon.Top, mon.Right, mon.Bottom, left, right, bottom);
+            }
+            return _fullscreenBelow;
         }
 
         private void Reveal()

@@ -23,6 +23,8 @@ namespace CreaIsland
     {
         public double Scale = 1.0;
         public bool AlwaysVisible;
+        /// <summary>Buscar en iTunes la caratula de una cancion cuando el reproductor no la da.</summary>
+        public bool OnlineArt = true;
 
         public static Config Load()
         {
@@ -46,6 +48,7 @@ namespace CreaIsland
                 if (s >= 0.80 && s <= 1.35) cfg.Scale = s;
             }
             if (d.TryGetValue("AlwaysVisible", out v) && v is bool) cfg.AlwaysVisible = (bool)v;
+            if (d.TryGetValue("OnlineArt", out v) && v is bool) cfg.OnlineArt = (bool)v;
             return cfg;
         }
 
@@ -55,6 +58,7 @@ namespace CreaIsland
             {
                 { "Scale", Scale },
                 { "AlwaysVisible", AlwaysVisible },
+                { "OnlineArt", OnlineArt },
             });
         }
 

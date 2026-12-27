@@ -330,8 +330,7 @@ namespace CreaIsland.Services
             foreach (var w in new[] { new[] { "seven_day", "7d" }, new[] { "five_hour", "5h" } })
             {
                 double? used = Json.Num(json, w[0], "utilization");
-                if (used == null) continue;
-                if (used <= 1.0) used *= 100.0;
+                if (used == null) continue; // siempre es porcentaje 0-100: 1.0 significa 1%, no 100%
                 sum.Add(w[1], 100.0 - used.Value, Json.Str(json, w[0], "resets_at"));
             }
             return sum;

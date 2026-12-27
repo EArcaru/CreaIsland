@@ -18,6 +18,10 @@ namespace CreaIsland.Services
         private static readonly Regex NotAnArtist = new Regex(
             @"^(spotify|edge|chrome|firefox|brave|multimedia|youtube|youtube music|yt music)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+        private static readonly Regex MusicApp = new Regex(
+            @"spotify|yt music|apple\s?music|itunes|tidal|deezer|amazon\s?music|qobuz|foobar|musicbee|aimp|winamp|cider",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         private readonly Dictionary<string, BitmapSource> _cache = new Dictionary<string, BitmapSource>();
         private readonly HashSet<string> _tried = new HashSet<string>();
         private bool _busy;
@@ -73,12 +77,14 @@ namespace CreaIsland.Services
 
         internal static List<string> Queries(MediaSnapshot snap)
         {
+            // Privacidad: solo musica con artista conocido sale a internet. Nunca titulos de videos del navegador.
             var list = new List<string>();
+            if (!MusicApp.IsMatch(snap.Source) && !MusicApp.IsMatch(snap.AppId)) return list;
+            if (string.IsNullOrWhiteSpace(snap.Artist) || NotAnArtist.IsMatch(snap.Artist)) return list;
             string title = TitleNoise.Replace(snap.Title, "").Trim();
             if (title.Length == 0) title = snap.Title.Trim();
             if (title.Length == 0) return list;
-            string artist = NotAnArtist.IsMatch(snap.Artist) ? "" : snap.Artist.Trim();
-            if (artist.Length > 0) list.Add(artist + " " + title);
+            list.Add(snap.Artist.Trim() + " " + title);
             list.Add(title);
             return list;
         }
