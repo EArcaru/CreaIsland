@@ -24,6 +24,17 @@ jobs:
       - name: Crear instalador
         shell: powershell
         run: ./tools/crear-instalador.ps1
+      - name: Icono en el Explorador
+        shell: powershell
+        run: ./tests/icono.ps1 -File salida/CreaIsland-Setup.exe -Out salida/icono-setup
+      - name: Diagnostico temporal del icono anterior
+        shell: powershell
+        continue-on-error: true
+        run: |
+          git fetch -q --depth 1 origin e8211c7f681b6ea812bc339599ac6c92fb536627
+          cmd /c "git show FETCH_HEAD:creaisland.ico > salida\viejo.ico"
+          ./salida/inno/tools/ISCC.exe /Qp "/DExe=$PWD\salida\app\CreaIsland.exe" "/DIcono=$PWD\salida\viejo.ico" "/O$PWD\salida" /Fviejo instalador/CreaIsland.iss
+          ./tests/icono.ps1 -File salida/viejo.exe -Out salida/icono-viejo
       - name: Comprobaciones de la app
         shell: pwsh
         run: |
@@ -41,7 +52,13 @@ jobs:
           path: |
             salida/CreaIsland-Setup.exe
             salida/CreaIsland-Setup.exe.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: registros-de-prueba
+          path: |
             salida/*.log
+            salida/icono-*.png
   borrador:
     # Solo prepara un borrador: publicarlo es decision de una persona.
     if: startsWith(github.ref, 'refs/tags/v')

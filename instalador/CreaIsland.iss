@@ -2,6 +2,9 @@
 #ifndef Exe
   #define Exe "..\app\CreaIsland.exe"
 #endif
+#ifndef Icono
+  #define Icono "..\creaisland.ico"
+#endif
 #define FullVersion GetVersionNumbersString(Exe)
 #define Version Copy(FullVersion, 1, RPos(".", FullVersion) - 1)
 #define TaskName "CustomAIMonitorDynamicIsland"
@@ -26,7 +29,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.18362
 InfoBeforeFile=..\PRIVACIDAD.txt
-SetupIconFile=..\creaisland.ico
+SetupIconFile={#Icono}
 UninstallDisplayIcon={app}\CreaIsland.exe
 UsedUserAreasWarning=no
 UsePreviousTasks=no
