@@ -31,7 +31,10 @@ UninstallDisplayIcon={app}\CreaIsland.exe
 UsedUserAreasWarning=no
 UsePreviousTasks=no
 CloseApplications=no
-WizardStyle=modern
+WizardStyle=modern dark
+WizardImageFile=portada.png
+WizardSmallImageFile=icono.png
+DisableWelcomePage=no
 SolidCompression=yes
 OutputBaseFilename=CreaIsland-Setup
 
@@ -39,6 +42,7 @@ OutputBaseFilename=CreaIsland-Setup
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Tasks]
+Name: "escritorio"; Description: "Crear un icono en el escritorio"; GroupDescription: "CreaIsland se abrirá sola al iniciar Windows."; Flags: unchecked
 ; Al actualizar, la casilla empieza como el usuario la dejo en la bandeja.
 Name: "caratulas"; Description: "Buscar en iTunes las carátulas que falten (envía artista y título)"; GroupDescription: "Privacidad:"; Check: not ArtDisabled
 Name: "caratulasoff"; Description: "Buscar en iTunes las carátulas que falten (envía artista y título)"; GroupDescription: "Privacidad:"; Flags: unchecked; Check: ArtDisabled
@@ -55,6 +59,7 @@ Source: "..\PRIVACIDAD.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\CreaIsland"; Filename: "{sys}\schtasks.exe"; Parameters: "/Run /TN {#TaskName}"; IconFilename: "{app}\creaisland.ico"; Flags: runminimized
+Name: "{autodesktop}\CreaIsland"; Filename: "{sys}\schtasks.exe"; Parameters: "/Run /TN {#TaskName}"; IconFilename: "{app}\creaisland.ico"; Flags: runminimized; Tasks: escritorio
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM CreaIsland.exe"; Flags: runhidden; RunOnceId: "Cerrar"

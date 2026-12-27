@@ -67,17 +67,17 @@ namespace CreaIsland.Tests
 
         private static QuotaState Claude(AiQuotaReader.ClaudeReading r) { var q = new QuotaState(); if (r != null) r.ApplyTo(q, Now); return q; }
         private static string Rows(QuotaState q) { return string.Join("; ", q.Windows.Select(w => w.Label + " " + (w.Pct == null ? "--" : w.Pct + "") + (w.Reset.Length > 0 ? " " + w.Reset : ""))); }
-        private static QuotaState Usage(string json) { return Claude(AiQuotaReader.ParseClaudeUsage(Json.Parse(json), Now)); }
+        private static QuotaState Usage(string text) { return Claude(ClaudeCli.ParseUsage(text, Now)); }
 
         public static void ClaudeUsage()
         {
-            var q = Usage("{\"five_hour\":{\"utilization\":13.0,\"resets_at\":\"2026-01-01T16:10:00Z\"},\"seven_day\":{\"utilization\":80}}");
+            var q = Usage("Current session: 13% used - resets 4:10pm\nCurrent week (all models): 80% used");
             TestMain.Eq(87, q.Percent, "Claude usa la ventana de 5h");
             TestMain.Eq(true, Rows(q).StartsWith("5h 87") && Rows(q).EndsWith("7d 20"), "Dos ventanas de uso: 5h primero");
             TestMain.Eq(false, q.Stale, "Dato en vivo");
-            TestMain.Eq(99, Usage("{\"five_hour\":{\"utilization\":1.0}}").Percent, "1% usado deja 99%");
-            TestMain.Eq(100, Usage("{\"five_hour\":{\"utilization\":0.4}}").Percent, "0.4% usado");
-            TestMain.Eq(false, Usage("{}").Available, "Claude sin datos");
+            TestMain.Eq(99, Usage("Current session: 1% used").Percent, "1% usado deja 99%");
+            TestMain.Eq(100, Usage("Current session: 0.4% used").Percent, "0.4% usado");
+            TestMain.Eq(false, Usage("").Available, "Claude sin datos");
         }
 
         public static void ClaudeHistory()
@@ -153,8 +153,8 @@ namespace CreaIsland.Tests
             TestMain.Eq(90, a.Percent, "Antigravity 5h");
             var m = Apply(AiQuotaReader.ParseAntigravityModels(Json.Parse("{\"clientModelConfigs\":[{\"label\":\"Gemini 3 Pro\",\"quotaInfo\":{\"remainingFraction\":0.5}},{\"label\":\"Gemini 3 Flash Lite\",\"quotaInfo\":{\"remainingFraction\":0.01}},{\"label\":\"Gemini 3 Flash\",\"quotaInfo\":{\"remainingFraction\":0.8}}]}")));
             TestMain.Eq("Pro 50; Flash 80", Rows(m), "Modelos Antigravity");
-            var c = Apply(AiQuotaReader.ParseGeminiCli(Json.Parse("{\"buckets\":[{\"modelId\":\"gemini-pro\",\"remainingFraction\":0},{\"modelId\":\"gemini-flash-lite\",\"remainingFraction\":0.2}]}")));
-            TestMain.Eq(0, c.Percent, "Gemini CLI agotado");
+            var none = Apply(AiQuotaReader.ParseAntigravityModels(Json.Parse("{\"clientModelConfigs\":[{\"label\":\"Gemini 3 Pro\",\"quotaInfo\":{\"remainingFraction\":0}}]}")));
+            TestMain.Eq(0, none.Percent, "Gemini agotado");
         }
 
         public static void ResetTexts()

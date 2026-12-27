@@ -78,7 +78,6 @@ namespace CreaIsland.Services
     /// <summary>Cuotas de Gemini y Claude, bajo demanda y de solo lectura.</summary>
     internal static class AiQuotaReader
     {
-        private static readonly HttpClient Web = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
         private static readonly HttpClient Loopback = CreateLoopbackClient();
 
         private static HttpClient CreateLoopbackClient()
@@ -104,7 +103,7 @@ namespace CreaIsland.Services
         public static async Task<AiState> ReadAsync()
         {
             Task<QuotaState> gemini = ReadGeminiAsync();
-            Task<QuotaState> claude = ReadClaudeAsync();
+            Task<QuotaState> claude = Task.Run(() => ReadClaude());
             return new AiState
             {
                 Gemini = await gemini.ConfigureAwait(false),
@@ -144,14 +143,6 @@ namespace CreaIsland.Services
             }
             catch (Exception ex) { Log.Once("Gemini.Antigravity", ex); }
 
-            if (!running) return result;
-            try
-            {
-                string root = Environment.GetEnvironmentVariable("GEMINI_CLI_HOME");
-                if (string.IsNullOrWhiteSpace(root)) root = home;
-                await ReadGeminiCliAsync(Path.Combine(root, @".gemini\oauth_creds.json"), result).ConfigureAwait(false);
-            }
-            catch (Exception ex) { Log.Once("Gemini.Cli", ex); }
             return result;
         }
 
@@ -239,61 +230,9 @@ namespace CreaIsland.Services
             return sum;
         }
 
-        private static async Task ReadGeminiCliAsync(string credFile, QuotaState result)
-        {
-            if (!File.Exists(credFile)) return;
-            object auth = Json.Parse(ReadShared(credFile));
-            string tok = Json.Str(auth, "access_token");
-            double exp = Json.Num(auth, "expiry_date") ?? 0;
-            if (string.IsNullOrWhiteSpace(tok) || (exp != 0 && exp <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
-            {
-                result.Source = "Gemini CLI";
-                result.Detail = "Sesion expirada (inicia sesion en Gemini CLI)";
-                return;
-            }
-            object project = await PostGoogleAsync("loadCodeAssist", tok,
-                "{\"metadata\":{\"ideType\":\"GEMINI_CLI\",\"pluginType\":\"GEMINI\"}}").ConfigureAwait(false);
-            if (project == null) return;
-            string pid = Json.Str(project, "cloudaicompanionProject");
-            string body = pid.Length > 0
-                ? new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "project", pid } })
-                : "{}";
-            object quota = await PostGoogleAsync("retrieveUserQuota", tok, body).ConfigureAwait(false);
-            if (quota != null) ParseGeminiCli(quota).ApplyTo(result, "Gemini CLI");
-        }
-
-        internal static QuotaSummary ParseGeminiCli(object quota)
-        {
-            var sum = new QuotaSummary();
-            foreach (string fam in new[] { "Pro", "Flash" })
-            {
-                double? min = null;
-                foreach (object b in Json.Items(Json.Get(quota, "buckets")))
-                {
-                    string mid = Json.Str(b, "modelId").ToLowerInvariant();
-                    bool match = fam == "Pro" ? mid.Contains("pro") : mid.Contains("flash") && !mid.Contains("flash-lite");
-                    double? r = Json.Num(b, "remainingFraction");
-                    if (match && r != null && (min == null || r < min)) min = r;
-                }
-                if (min != null) sum.Add(fam, min.Value * 100.0, "");
-            }
-            return sum;
-        }
-
-        private static async Task<object> PostGoogleAsync(string method, string token, string body)
-        {
-            var req = new HttpRequestMessage(HttpMethod.Post, "https://cloudcode-pa.googleapis.com/v1internal:" + method);
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            req.Content = JsonBody(body);
-            using (HttpResponseMessage resp = await Web.SendAsync(req).ConfigureAwait(false))
-            {
-                return resp.IsSuccessStatusCode ? Json.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(false)) : null;
-            }
-        }
-
         // ---------------------------------------------------------------- Claude
 
-        /// <summary>Uso de Claude en un momento dado, venga de la API o del historial de Claude Desktop.</summary>
+        /// <summary>Uso de Claude en un momento dado, venga de Claude Code o del historial de Claude Desktop.</summary>
         internal sealed class ClaudeReading
         {
             public DateTimeOffset At;
@@ -332,27 +271,24 @@ namespace CreaIsland.Services
             }
         }
 
-        private static ClaudeReading _claudeApi;
-        private static DateTimeOffset _claudeApiNext, _claudeCliNext;
+        private static ClaudeReading _claudeLive;
+        private static DateTimeOffset _claudeNext;
         /// <summary>Con un juego a pantalla completa no se abre ningun proceso.</summary>
         public static volatile bool GameActive;
-        private static string _rejectedToken, _apiStatus = "", _lastTrace;
+        private static string _apiStatus = "", _lastTrace;
 
-        private static async Task<QuotaState> ReadClaudeAsync()
+        private static QuotaState ReadClaude()
         {
             var result = new QuotaState { Detail = "Claude inactivo" };
             if (!IsRunning("claude")) return result;
             result.Visible = true;
             result.Source = "Claude";
 
-            bool official = false;
-            try { official = ReadWithCli(); }
-            catch (Exception ex) { Log.Once("Claude.Cli", ex); }
-            try { if (!official) await PollClaudeApiAsync().ConfigureAwait(false); }
-            catch (Exception ex) { _apiStatus = ex.GetType().Name; Log.Once("Claude.Api", ex); }
+            try { ReadWithCli(); }
+            catch (Exception ex) { _apiStatus = ex.GetType().Name; Log.Once("Claude.Cli", ex); }
 
             // Gana siempre el dato mas nuevo, este donde este.
-            ClaudeReading best = _claudeApi;
+            ClaudeReading best = _claudeLive;
             foreach (string file in ClaudeHistoryFiles())
             {
                 try
@@ -374,56 +310,16 @@ namespace CreaIsland.Services
             return result;
         }
 
-        // Consulta en vivo con la sesion de Claude Code. Solo lectura: nunca renueva ni modifica el token.
-        private static async Task PollClaudeApiAsync()
+        // Claude Code consulta el uso y renueva su propia sesion. La isla nunca lee ni envia sus credenciales.
+        private static void ReadWithCli()
         {
+            if (!File.Exists(CredentialsFile())) { _apiStatus = "sin sesion de Claude Code"; _claudeNext = DateTimeOffset.MinValue; return; }
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            if (now < _claudeApiNext) return;
-            string cred = CredentialsFile();
-            if (!File.Exists(cred)) { _apiStatus = "sin sesion de Claude Code"; return; }
-            object auth = Json.Get(Json.Parse(ReadShared(cred)), "claudeAiOauth");
-            string token = Json.Str(auth, "accessToken");
-            double expires = Json.Num(auth, "expiresAt") ?? 0;
-            if (string.IsNullOrWhiteSpace(token)) { _apiStatus = "sin sesion de Claude Code"; return; }
-            if (token == _rejectedToken || (expires > 0 && expires <= now.ToUnixTimeMilliseconds())) { _apiStatus = Expired; return; }
-
-            _claudeApiNext = now.AddMinutes(3);
-            var req = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/api/oauth/usage");
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            req.Headers.Add("anthropic-beta", "oauth-2025-04-20");
-            using (HttpResponseMessage resp = await Web.SendAsync(req).ConfigureAwait(false))
-            {
-                _apiStatus = ((int)resp.StatusCode).ToString();
-                if (resp.IsSuccessStatusCode)
-                {
-                    ClaudeReading r = ParseClaudeUsage(Json.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(false)), now);
-                    if (r != null) _claudeApi = r;
-                }
-                else if ((int)resp.StatusCode == 401) { _rejectedToken = token; _apiStatus = Expired; }
-                else if ((int)resp.StatusCode == 429)
-                {
-                    TimeSpan wait = resp.Headers.RetryAfter == null ? TimeSpan.Zero : resp.Headers.RetryAfter.Delta ?? TimeSpan.Zero;
-                    _claudeApiNext = now + (wait > TimeSpan.FromMinutes(10) ? wait : TimeSpan.FromMinutes(10));
-                }
-            }
-        }
-
-        private const string Expired = "sesion de Claude Code expirada";
-
-        private static bool _cliWorks;
-
-        // Via oficial y preferida: Claude Code consulta el uso y renueva su propia sesion.
-        // Devuelve false si no da el dato; entonces se usa la consulta directa.
-        private static bool ReadWithCli()
-        {
-            if (!File.Exists(CredentialsFile())) { _cliWorks = false; _claudeCliNext = DateTimeOffset.MinValue; return false; }
-            DateTimeOffset now = DateTimeOffset.UtcNow;
-            if (GameActive || now < _claudeCliNext) return _cliWorks;
-            _claudeCliNext = now.AddMinutes(5);
+            if (GameActive || now < _claudeNext) return;
+            _claudeNext = now.AddMinutes(5);
             ClaudeReading r = ClaudeCli.ReadUsage();
-            _cliWorks = r != null;
-            if (_cliWorks) { _claudeApi = r; _apiStatus = "claude /usage"; }
-            return _cliWorks;
+            _apiStatus = r == null ? "Claude Code no dio el uso" : "claude /usage";
+            if (r != null) _claudeLive = r;
         }
 
         private static string CredentialsFile()
@@ -431,21 +327,6 @@ namespace CreaIsland.Services
             string dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
             if (string.IsNullOrWhiteSpace(dir)) dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
             return Path.Combine(dir, ".credentials.json");
-        }
-
-        internal static ClaudeReading ParseClaudeUsage(object json, DateTimeOffset at)
-        {
-            // "utilization" siempre es porcentaje 0-100: 1.0 significa 1%, no 100%.
-            var r = new ClaudeReading
-            {
-                At = at,
-                Source = "Claude Code",
-                FiveUsed = Json.Num(json, "five_hour", "utilization"),
-                WeekUsed = Json.Num(json, "seven_day", "utilization"),
-                FiveReset = Json.Str(json, "five_hour", "resets_at"),
-                WeekReset = Json.Str(json, "seven_day", "resets_at"),
-            };
-            return r.FiveUsed == null && r.WeekUsed == null ? null : r;
         }
 
         internal static ClaudeReading ParseClaudeHistory(object json)

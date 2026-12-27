@@ -5,7 +5,7 @@ Dynamic Island nativa para Windows 11 hecha en **C# + WPF + WinRT** sobre .NET F
 ## Características
 - **Reproductor multimedia dinámico**: Detecta sesiones activas (Spotify, YouTube Music, Edge, Chrome, etc.), muestra carátula, título, artista y controles rápidos. Se oculta automáticamente cuando no hay nada reproduciendo.
 - **Telemetría del sistema y FPS**: Muestra uso de CPU, RAM y GPU en tiempo real (estabilizado por motores de carga y suavizado EMA), temperaturas, velocidad de red y un **contador automático de FPS pasivo** (ETW nativo DXGI/D3D9 con timestamps QPC y suavizado EMA, sin inyección de DLLs) que aparece únicamente cuando hay un juego real en ejecución, excluyendo launchers, overlays y navegadores.
-- **Cuotas de IA**: Indicadores de uso/cuota para Gemini (Antigravity / Gemini CLI) y Claude (Claude Code / Desktop) cuando están activos.
+- **Cuotas de IA**: Indicadores de uso/cuota para Gemini (Antigravity) y Claude (Claude Code / Desktop) cuando están activos.
 - **Dispositivos Bluetooth**: Muestra la batería de dispositivos conectados.
 - **Smart Auto-Hide, modo Fijo y bandeja del sistema**: Oculta la isla de `Alt + Tab` / `Win + Tab`, la esconde por completo mientras haya un juego o aplicación a pantalla completa en su monitor, aunque el foco esté en otro monitor (no reacciona al mouse ni toma el foco) y ofrece la opción **"Siempre visible (Fijo)"**, escala y controles desde el menú clic derecho y la bandeja del sistema.
 
@@ -23,6 +23,8 @@ Si el equipo no expone ningún sensor de CPU, CreaIsland oculta silenciosamente 
 ## Instalación
 Descarga `CreaIsland-Setup.exe` de [Releases](https://github.com/EArcaru/CreaIsland/releases), ábrelo y sigue los pasos. Necesita permisos de administrador: la app se abre elevada para leer sensores, y por eso se instala en `C:\Program Files\CreaIsland`, que solo un administrador puede modificar.
 
+Queda configurada para abrirse sola al iniciar sesión en Windows.
+
 Mientras no esté firmado, Windows puede mostrar un aviso azul de SmartScreen: **Más información → Ejecutar de todas formas**. Cada versión publica el SHA-256 del instalador para comprobar la descarga.
 
 **Desde el código:** clona el repositorio y ejecuta `Instalar.bat`. Si no aceptas el permiso de administrador, se instala en `%LOCALAPPDATA%\Programs\CreaIsland`, sin temperatura de CPU por driver ni FPS.
@@ -33,8 +35,8 @@ Las preferencias y los registros (`startup.log`, `last_error.log`) están en `%L
 
 ## Privacidad
 Política completa: [PRIVACIDAD.txt](PRIVACIDAD.txt). En resumen:
-- Los tokens de Gemini y Claude solo se leen del equipo y se envían a su propio servicio para consultar la cuota.
-- El uso de Claude en vivo necesita iniciar sesión una vez en Claude Code (bandeja: **Conectar uso de Claude en vivo**). Es opcional: sin Claude abierto, su tarjeta no aparece. La isla pregunta el uso con `claude -p "/usage"`, que no gasta cuota, y solo si eso no da el dato lo consulta directamente con esa sesión. Siempre se ejecuta sin permisos de administrador.
+- No lee ni envía tus sesiones de Claude o Google. El uso de Gemini se pide a Antigravity dentro de tu equipo.
+- El uso de Claude en vivo necesita iniciar sesión una vez en Claude Code (bandeja: **Conectar uso de Claude en vivo**). Es opcional: sin Claude abierto, su tarjeta no aparece. La isla pregunta el uso con `claude -p "/usage"`, que no gasta cuota. Siempre se ejecuta sin permisos de administrador.
 - Si una canción no trae carátula, se busca por artista y título en iTunes. Solo se hace con apps de música, nunca con videos del navegador, y se puede desactivar en la bandeja: **Caratulas de internet**.
 
 ## Desarrollo
