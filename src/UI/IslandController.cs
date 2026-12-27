@@ -55,6 +55,7 @@ namespace CreaIsland.UI
             _detail = Find<FrameworkElement>("DetailPanel");
             _compactRow = Find<FrameworkElement>("CompactRow");
             _glow = Find<Border>("AccentGlow");
+            _detail.Opacity = 0;
             FindDataControls();
 
             _collapseTimer = Timer(320, Collapse);
@@ -227,7 +228,7 @@ namespace CreaIsland.UI
             _window.Dispatcher.BeginInvoke(new Action(() => { ShowAi(); ShowHardware(); }), DispatcherPriority.Loaded);
             _fitted = false;
             FitExpanded();
-            _detail.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(220))));
+            Crossfade();
         }
 
         private void Collapse()
@@ -235,9 +236,19 @@ namespace CreaIsland.UI
             _collapseTimer.Stop();
             if (!_expanded) return;
             _expanded = false;
+            Crossfade();
             DoubleAnimation a = Anim(CollapsedHeight, 170, new CubicEase { EasingMode = EasingMode.EaseInOut });
             a.Completed += (s, e) => { if (!_expanded) _detail.Visibility = Visibility.Collapsed; };
             _pill.BeginAnimation(FrameworkElement.HeightProperty, a);
+        }
+
+        // Abierto se ve solo el panel y cerrado solo la fila: asi ningun dato sale dos veces.
+        private void Crossfade()
+        {
+            _compactRow.IsHitTestVisible = !_expanded;
+            _detail.IsHitTestVisible = _expanded;
+            _compactRow.BeginAnimation(UIElement.OpacityProperty, Anim(_expanded ? 0.0 : 1.0, _expanded ? 90 : 200, null));
+            _detail.BeginAnimation(UIElement.OpacityProperty, Anim(_expanded ? 1.0 : 0.0, _expanded ? 220 : 110, null));
         }
 
         /// <summary>El panel iguala el ancho de la fila compacta y el alto sale del contenido real.</summary>
@@ -250,9 +261,11 @@ namespace CreaIsland.UI
         private void FitExpanded()
         {
             if (!_expanded) return;
-            _detail.Width = Math.Max(380.0, Math.Round(_compactRow.DesiredSize.Width) - 20.0);
+            // Mientras esta abierto solo puede ensancharse: encoger al cambiar de cancion lo sacaria de debajo del mouse.
+            double open = _fitted ? _detail.Width : 380.0;
+            _detail.Width = Math.Max(open, Math.Round(_compactRow.DesiredSize.Width) - 20.0);
             _detail.UpdateLayout();
-            double h = Math.Ceiling(CollapsedHeight + _detail.DesiredSize.Height);
+            double h = Math.Ceiling(_detail.DesiredSize.Height) + 2.0;
             if (h == _expandedHeight && _fitted) return;
             _expandedHeight = h;
             _fitted = true;

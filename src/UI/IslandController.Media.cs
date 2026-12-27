@@ -27,10 +27,13 @@ namespace CreaIsland.UI
         private TextBlock _loopCount;
         private Border[] _eq;
         private bool _eqOn;
+        private readonly SolidColorBrush _accent = new SolidColorBrush(Palette.Accent((BitmapSource)null));
+        private readonly GradientStop _glowStart = new GradientStop(Colors.Transparent, 0), _glowEnd = new GradientStop(Colors.Transparent, 1);
 
         private MediaSnapshot _snap = MediaSnapshot.Empty;
         private bool _mediaVisible, _mediaBusy;
         private int _loop; // 0 = apagado, 1 = una vez, 2 = dos veces, 3 = infinito
+        private DateTime _trackSince;
         private DateTime _lastLoopSeek = DateTime.MinValue;
 
         private void WireMediaEvents()
@@ -62,7 +65,13 @@ namespace CreaIsland.UI
             _loopCount = Find<TextBlock>("LoopCount");
             _equalizer = Find<FrameworkElement>("Equalizer");
             _eq = new[] { Find<Border>("Eq1"), Find<Border>("Eq2"), Find<Border>("Eq3") };
-            foreach (Border bar in _eq) bar.RenderTransform = new ScaleTransform(1, 0.25);
+            foreach (Border bar in _eq)
+            {
+                bar.RenderTransform = new ScaleTransform(1, 0.25);
+                bar.Background = _accent;
+            }
+            _seekBar.Background = _accent;
+            _glow.Background = new LinearGradientBrush(new GradientStopCollection { _glowStart, _glowEnd }, new Point(0, 0), new Point(0.6, 0.6));
             _btnLoop = Find<Button>("BtnLoop");
 
             Find<Button>("BtnPlay").Click += (s, e) => Command(_media.ToggleAsync);
@@ -90,9 +99,11 @@ namespace CreaIsland.UI
                 // En segundo plano: Windows y el reproductor pueden tardar en responder.
                 MediaSnapshot snap = await Task.Run(() => _media.ReadAsync(_art.Cached));
                 if (_disposed) return;
-                if (snap.Thumb != null) _art.Store(snap.TrackKey, snap.Thumb);
+                // Recien cambiada la cancion, Windows puede dar aun la caratula anterior: no se guarda hasta que se asiente.
+                bool settled = snap.TrackKey == _snap.TrackKey && (DateTime.UtcNow - _trackSince).TotalSeconds > 3;
+                if (settled && snap.Thumb != null) _art.Store(snap.TrackKey, snap.Thumb);
                 ShowMedia(snap);
-                if (_config.OnlineArt && snap.HasSession && snap.Thumb == null) LookupArt(snap);
+                if (settled && _config.OnlineArt && snap.HasSession && snap.Thumb == null) LookupArt(snap);
             }
             catch (Exception ex) { Log.Once("Refresh.Media", ex); }
             finally { _mediaBusy = false; }
@@ -109,15 +120,17 @@ namespace CreaIsland.UI
             _artImage.Source = _detailArt.Source = img;
             _artFallback.Visibility = _detailArtFallback.Visibility = Show(img == null);
 
+            // Cada cancion trae su color: se pasa de uno a otro con un fundido.
             Color accent = Palette.Accent(img);
-            var brush = new SolidColorBrush(accent);
-            brush.Freeze();
-            _seekBar.Background = brush;
-            foreach (Border bar in _eq) bar.Background = brush;
-            var glow = new LinearGradientBrush(Color.FromArgb(0x42, accent.R, accent.G, accent.B), Color.FromArgb(0, accent.R, accent.G, accent.B), new Point(0, 0), new Point(0.6, 0.6));
-            glow.Freeze();
-            _glow.Background = glow;
+            Fade(_accent, SolidColorBrush.ColorProperty, accent);
+            Fade(_glowStart, GradientStop.ColorProperty, Color.FromArgb(0x42, accent.R, accent.G, accent.B));
+            Fade(_glowEnd, GradientStop.ColorProperty, Color.FromArgb(0, accent.R, accent.G, accent.B));
             _glow.BeginAnimation(UIElement.OpacityProperty, Anim(img == null ? 0.0 : 1.0, 400, null));
+        }
+
+        private static void Fade(Animatable target, DependencyProperty property, Color to)
+        {
+            target.BeginAnimation(property, new ColorAnimation(to, new Duration(TimeSpan.FromMilliseconds(600))));
         }
 
         // Se anima solo si suena musica y la isla esta a la vista; a 15 cuadros para no gastar CPU.
@@ -152,6 +165,7 @@ namespace CreaIsland.UI
             UpdateEqualizer();
 
             bool sameTrack = snap.TrackKey == old.TrackKey;
+            if (!sameTrack) _trackSince = DateTime.UtcNow;
             if (!sameTrack && old.HasSession && _loop != 0) SetLoop(0, true);
             if (!sameTrack || (snap.Thumb != null && _artImage.Source != snap.Thumb)) SetArt(snap.Thumb);
 

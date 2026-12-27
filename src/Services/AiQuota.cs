@@ -15,6 +15,8 @@ namespace CreaIsland.Services
         public bool Available;
         public bool Visible;
         public int? Percent;
+        /// <summary>El dato tiene mas de media hora: se muestra como aproximado.</summary>
+        public bool Stale;
         public string Source = "Sin sesion";
         public string Detail = "";
 
@@ -39,7 +41,8 @@ namespace CreaIsland.Services
         {
             int pct = (int)Math.Max(0, Math.Min(100, Math.Round(remainingPct)));
             string reset = AiQuotaReader.FormatReset(resetIso, DateTimeOffset.Now);
-            _parts.Add(label + ": " + pct + "% disp." + (reset.Length > 0 ? " (rst " + reset + ")" : ""));
+            string line = label + ": " + pct + "%" + (reset.Length == 0 ? "" : reset == "pronto" ? " \u00B7 renueva pronto" : " \u00B7 renueva en " + reset);
+            _parts.Insert(label == "5h" ? 0 : _parts.Count, line);
             if (label == "5h") _fiveHour = pct;
             if (pct < _min) _min = pct;
         }
@@ -51,7 +54,7 @@ namespace CreaIsland.Services
             state.Visible = true;
             state.Percent = _fiveHour ?? _min;
             state.Source = source;
-            state.Detail = string.Join("  |  ", _parts);
+            state.Detail = string.Join("\n", _parts);
             return true;
         }
     }
@@ -274,93 +277,180 @@ namespace CreaIsland.Services
 
         // ---------------------------------------------------------------- Claude
 
+        /// <summary>Uso de Claude en un momento dado, venga de la API o del historial de Claude Desktop.</summary>
+        internal sealed class ClaudeReading
+        {
+            public DateTimeOffset At;
+            public double? FiveUsed, WeekUsed; // porcentaje 0-100
+            public string FiveReset = "", WeekReset = "", Source = "";
+
+            public void ApplyTo(QuotaState state, DateTimeOffset now)
+            {
+                TimeSpan age = now - At;
+                // Una ventana ya renovada no dice nada del uso actual: mejor "--" que un porcentaje falso.
+                bool five = FiveUsed != null && age < TimeSpan.FromHours(5) && !Passed(FiveReset, now);
+                bool week = WeekUsed != null && age < TimeSpan.FromDays(7) && !Passed(WeekReset, now);
+                var sum = new QuotaSummary();
+                if (five) sum.Add("5h", 100.0 - FiveUsed.Value, FiveReset);
+                if (week) sum.Add("7d", 100.0 - WeekUsed.Value, WeekReset);
+                if (!sum.ApplyTo(state, Source))
+                {
+                    state.Detail = "Sin datos recientes de uso";
+                    return;
+                }
+                if (FiveUsed != null && !five) state.Percent = null;
+                state.Stale = age > TimeSpan.FromMinutes(30);
+                if (state.Stale) state.Detail += "\nDato de hace " + Age(age);
+            }
+
+            private static bool Passed(string iso, DateTimeOffset now)
+            {
+                DateTimeOffset dt;
+                return TryTime(iso, out dt) && dt <= now;
+            }
+
+            private static string Age(TimeSpan t)
+            {
+                return t.TotalMinutes < 60 ? (int)t.TotalMinutes + " min" : t.TotalHours < 48 ? (int)t.TotalHours + " h" : (int)t.TotalDays + " dias";
+            }
+        }
+
+        private static ClaudeReading _claudeApi;
+        private static DateTimeOffset _claudeApiNext;
+        private static string _rejectedToken, _apiStatus = "", _lastTrace;
+
         private static async Task<QuotaState> ReadClaudeAsync()
         {
             var result = new QuotaState { Detail = "Claude inactivo" };
             if (!IsRunning("claude")) return result;
             result.Visible = true;
             result.Source = "Claude";
-            result.Detail = "Consultando cuota...";
 
-            try
-            {
-                string dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-                if (string.IsNullOrWhiteSpace(dir)) dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
-                string cred = Path.Combine(dir, ".credentials.json");
-                if (File.Exists(cred))
-                {
-                    string tok = Json.Str(Json.Parse(ReadShared(cred)), "claudeAiOauth", "accessToken");
-                    if (!string.IsNullOrWhiteSpace(tok) && await ReadClaudeApiAsync(tok, result).ConfigureAwait(false)) return result;
-                }
-            }
-            catch (Exception ex) { Log.Once("Claude.Api", ex); }
+            try { await PollClaudeApiAsync().ConfigureAwait(false); }
+            catch (Exception ex) { _apiStatus = ex.GetType().Name; Log.Once("Claude.Api", ex); }
 
+            // Gana siempre el dato mas nuevo, este donde este.
+            ClaudeReading best = _claudeApi;
             foreach (string file in ClaudeHistoryFiles())
             {
                 try
                 {
-                    if (File.Exists(file) && ParseClaudeHistory(Json.Parse(ReadShared(file))).ApplyTo(result, "Claude Desktop")) return result;
+                    if (!File.Exists(file)) continue;
+                    ClaudeReading r = ParseClaudeHistory(Json.Parse(ReadShared(file)));
+                    if (r != null && (best == null || r.At > best.At)) best = r;
                 }
                 catch (Exception ex) { Log.Once("Claude.History", ex); }
             }
+
+            DateTimeOffset now = DateTimeOffset.Now;
+            if (best == null) result.Detail = "Sin datos de uso todavia";
+            else best.ApplyTo(result, now);
+            string trace = "Claude: api=" + _apiStatus + "; dato=" + (best == null ? "ninguno" : best.Source + " de las " + best.At.ToLocalTime().ToString("dd/MM HH:mm"));
+            if (trace != _lastTrace) { _lastTrace = trace; Log.Trace(trace); }
             return result;
         }
 
-        private static async Task<bool> ReadClaudeApiAsync(string token, QuotaState result)
+        // Consulta en vivo con la sesion de Claude Code. Solo lectura: nunca renueva ni modifica el token.
+        private static async Task PollClaudeApiAsync()
         {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            if (now < _claudeApiNext) return;
+            string dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            if (string.IsNullOrWhiteSpace(dir)) dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+            string cred = Path.Combine(dir, ".credentials.json");
+            if (!File.Exists(cred)) { _apiStatus = "sin sesion de Claude Code"; return; }
+            object auth = Json.Get(Json.Parse(ReadShared(cred)), "claudeAiOauth");
+            string token = Json.Str(auth, "accessToken");
+            double expires = Json.Num(auth, "expiresAt") ?? 0;
+            if (string.IsNullOrWhiteSpace(token)) { _apiStatus = "sin sesion de Claude Code"; return; }
+            if (token == _rejectedToken || (expires > 0 && expires <= now.ToUnixTimeMilliseconds())) { _apiStatus = "sesion de Claude Code expirada"; return; }
+
+            _claudeApiNext = now.AddMinutes(3);
             var req = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/api/oauth/usage");
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             req.Headers.Add("anthropic-beta", "oauth-2025-04-20");
             using (HttpResponseMessage resp = await Web.SendAsync(req).ConfigureAwait(false))
             {
+                _apiStatus = ((int)resp.StatusCode).ToString();
                 if (resp.IsSuccessStatusCode)
-                    return ParseClaudeUsage(Json.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(false))).ApplyTo(result, "Claude Code");
-                if ((int)resp.StatusCode == 401)
                 {
-                    result.Source = "Claude Code";
-                    result.Detail = "Sesion expirada (reautenticar)";
+                    ClaudeReading r = ParseClaudeUsage(Json.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(false)), now);
+                    if (r != null) _claudeApi = r;
                 }
-                return false;
+                else if ((int)resp.StatusCode == 401) _rejectedToken = token;
+                else if ((int)resp.StatusCode == 429)
+                {
+                    TimeSpan wait = resp.Headers.RetryAfter == null ? TimeSpan.Zero : resp.Headers.RetryAfter.Delta ?? TimeSpan.Zero;
+                    _claudeApiNext = now + (wait > TimeSpan.FromMinutes(10) ? wait : TimeSpan.FromMinutes(10));
+                }
             }
         }
 
-        internal static QuotaSummary ParseClaudeUsage(object json)
+        internal static ClaudeReading ParseClaudeUsage(object json, DateTimeOffset at)
         {
-            var sum = new QuotaSummary();
-            foreach (var w in new[] { new[] { "seven_day", "7d" }, new[] { "five_hour", "5h" } })
+            // "utilization" siempre es porcentaje 0-100: 1.0 significa 1%, no 100%.
+            var r = new ClaudeReading
             {
-                double? used = Json.Num(json, w[0], "utilization");
-                if (used == null) continue; // siempre es porcentaje 0-100: 1.0 significa 1%, no 100%
-                sum.Add(w[1], 100.0 - used.Value, Json.Str(json, w[0], "resets_at"));
+                At = at,
+                Source = "Claude Code",
+                FiveUsed = Json.Num(json, "five_hour", "utilization"),
+                WeekUsed = Json.Num(json, "seven_day", "utilization"),
+                FiveReset = Json.Str(json, "five_hour", "resets_at"),
+                WeekReset = Json.Str(json, "seven_day", "resets_at"),
+            };
+            return r.FiveUsed == null && r.WeekUsed == null ? null : r;
+        }
+
+        internal static ClaudeReading ParseClaudeHistory(object json)
+        {
+            ClaudeReading best = null;
+            foreach (object sample in Json.Items(Json.Get(json, "samples")))
+            {
+                DateTimeOffset at;
+                if (!TryTime(Json.Str(sample, "t"), out at) || (best != null && at <= best.At)) continue;
+                double? five = Json.Num(sample, "u", "fh"), week = Json.Num(sample, "u", "sd");
+                if (five != null || week != null) best = new ClaudeReading { At = at, FiveUsed = five, WeekUsed = week, Source = "Claude Desktop" };
             }
-            return sum;
+            return best;
         }
 
-        internal static QuotaSummary ParseClaudeHistory(object json)
+        /// <summary>Acepta epoch en segundos o milisegundos y fechas ISO.</summary>
+        private static bool TryTime(string text, out DateTimeOffset time)
         {
-            var sum = new QuotaSummary();
-            object latest = Json.Items(Json.Get(json, "samples")).OrderByDescending(SampleTime, StringComparer.Ordinal).FirstOrDefault();
-            double? week = Json.Num(latest, "u", "sd");
-            double? five = Json.Num(latest, "u", "fh");
-            if (week != null) sum.Add("7d", 100.0 - week.Value, "");
-            if (five != null) sum.Add("5h", 100.0 - five.Value, "");
-            return sum;
-        }
-
-        // "t" puede ser epoch numerico o fecha ISO; ambos quedan comparables como texto.
-        private static string SampleTime(object sample)
-        {
-            double? n = Json.Num(sample, "t");
-            return n != null ? n.Value.ToString("00000000000000000000.000", System.Globalization.CultureInfo.InvariantCulture) : Json.Str(sample, "t");
+            double n;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (double.TryParse(text, System.Globalization.NumberStyles.Float, inv, out n))
+            {
+                if (n < 1e11) n *= 1000.0;
+                time = DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Max(0, Math.Min(n, 2.5e14)));
+                return true;
+            }
+            return DateTimeOffset.TryParse(text, inv, System.Globalization.DateTimeStyles.AssumeUniversal, out time);
         }
 
         private static IEnumerable<string> ClaudeHistoryFiles()
         {
+            string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return ClaudeHistoryFiles(roaming, local);
+        }
+
+        internal static IEnumerable<string> ClaudeHistoryFiles(string roaming, string local)
+        {
             const string name = "plan-usage-history.json";
-            yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude", name);
-            string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Claude-Data");
-            if (!Directory.Exists(data)) yield break;
-            foreach (string dir in Directory.GetDirectories(data)) yield return Path.Combine(dir, name);
+            var roots = new List<string[]> { new[] { roaming, local } };
+            // El instalador actual de Claude (MSIX) redirige sus datos a la carpeta del paquete.
+            string packages = Path.Combine(local, "Packages");
+            if (Directory.Exists(packages))
+                foreach (string p in Directory.GetDirectories(packages, "Claude_*"))
+                    roots.Add(new[] { Path.Combine(p, @"LocalCache\Roaming"), Path.Combine(p, @"LocalCache\Local") });
+            foreach (string[] root in roots)
+            {
+                yield return Path.Combine(root[0], "Claude", name);
+                string data = Path.Combine(root[1], "Claude-Data");
+                if (!Directory.Exists(data)) continue;
+                foreach (string dir in Directory.GetDirectories(data)) yield return Path.Combine(dir, name);
+            }
         }
 
         private static StringContent JsonBody(string json) { return new StringContent(json, Encoding.UTF8, "application/json"); }

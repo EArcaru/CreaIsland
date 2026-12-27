@@ -34,17 +34,29 @@ namespace CreaIsland.UI
             public Border Bar;
             public TextBlock Value, Title, Meta;
             private double _to;
+            private int? _pct;
+            private bool _watching;
 
             public void Set(int? pct, string text, double fallbackWidth)
             {
-                double w = Track.ActualWidth > 20 ? Track.ActualWidth : fallbackWidth;
-                double to = pct == null ? 0 : Math.Round(w * pct.Value / 100.0);
+                _pct = pct;
+                Value.Text = text;
+                if (!_watching)
+                {
+                    _watching = true;
+                    Track.SizeChanged += (s, e) => Paint(e.NewSize.Width); // el panel cambia de ancho: la barra sigue siendo fiel
+                }
+                Paint(Track.ActualWidth > 20 ? Track.ActualWidth : fallbackWidth);
+            }
+
+            private void Paint(double w)
+            {
+                double to = _pct == null ? 0 : Math.Round(w * _pct.Value / 100.0);
                 if (to != _to)
                 {
                     _to = to;
                     Bar.BeginAnimation(FrameworkElement.WidthProperty, Anim(to, 350, new CubicEase { EasingMode = EasingMode.EaseOut }));
                 }
-                Value.Text = text;
             }
         }
 
@@ -222,10 +234,11 @@ namespace CreaIsland.UI
         private static void ShowQuota(QuotaState q, string name, TextBlock compact, Gauge g, double fallback)
         {
             int? pct = q.Available ? q.Percent : null;
-            string text = pct == null ? "--" : pct + "%";
+            string text = pct == null ? "--" : (q.Stale ? "~" : "") + pct + "%";
             compact.Text = text;
-            g.Set(pct, text, fallback);
-            if (pct != null) g.Bar.Background = Palette.Energy(pct.Value);
+            compact.Foreground = q.Stale ? Palette.Muted : Palette.Text;
+            g.Set(pct, pct == null ? text : text + " libre", fallback);
+            if (pct != null) g.Bar.Background = q.Stale ? Palette.Muted : Palette.Energy(pct.Value);
             g.Title.Text = pct == null ? name : name + " (" + q.Source + ")";
             g.Meta.Text = q.Detail;
         }

@@ -45,20 +45,49 @@ namespace CreaIsland.Tests
     {
         private static QuotaState Apply(QuotaSummary s) { var q = new QuotaState(); s.ApplyTo(q, "x"); return q; }
 
+        private static readonly DateTimeOffset Now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
+        private static QuotaState Claude(AiQuotaReader.ClaudeReading r) { var q = new QuotaState(); if (r != null) r.ApplyTo(q, Now); return q; }
+        private static QuotaState Usage(string json) { return Claude(AiQuotaReader.ParseClaudeUsage(Json.Parse(json), Now)); }
+
         public static void ClaudeUsage()
         {
-            var q = Apply(AiQuotaReader.ParseClaudeUsage(Json.Parse("{\"five_hour\":{\"utilization\":37.0,\"resets_at\":null},\"seven_day\":{\"utilization\":80}}")));
-            TestMain.Eq(63, q.Percent, "Claude usa la ventana de 5h");
-            TestMain.Eq("7d: 20% disp.  |  5h: 63% disp.", q.Detail, "Detalle de Claude");
-            TestMain.Eq(99, Apply(AiQuotaReader.ParseClaudeUsage(Json.Parse("{\"five_hour\":{\"utilization\":1.0}}"))).Percent, "1% usado deja 99%");
-            TestMain.Eq(100, Apply(AiQuotaReader.ParseClaudeUsage(Json.Parse("{\"five_hour\":{\"utilization\":0.4}}"))).Percent, "0.4% usado");
-            TestMain.Eq(false, Apply(AiQuotaReader.ParseClaudeUsage(Json.Parse("{}"))).Available, "Claude sin datos");
+            var q = Usage("{\"five_hour\":{\"utilization\":13.0,\"resets_at\":\"2026-01-01T16:10:00Z\"},\"seven_day\":{\"utilization\":80}}");
+            TestMain.Eq(87, q.Percent, "Claude usa la ventana de 5h");
+            TestMain.Eq(true, q.Detail.StartsWith("5h: 87%") && q.Detail.EndsWith("7d: 20%"), "Detalle de Claude");
+            TestMain.Eq(false, q.Stale, "Dato en vivo");
+            TestMain.Eq(99, Usage("{\"five_hour\":{\"utilization\":1.0}}").Percent, "1% usado deja 99%");
+            TestMain.Eq(100, Usage("{\"five_hour\":{\"utilization\":0.4}}").Percent, "0.4% usado");
+            TestMain.Eq(false, Usage("{}").Available, "Claude sin datos");
         }
 
         public static void ClaudeHistory()
         {
-            var q = Apply(AiQuotaReader.ParseClaudeHistory(Json.Parse("{\"samples\":[{\"t\":200,\"u\":{\"fh\":10,\"sd\":50}},{\"t\":1000,\"u\":{\"fh\":25,\"sd\":60}}]}")));
-            TestMain.Eq(75, q.Percent, "Historial: usa la muestra mas reciente");
+            Func<double, int, string> sample = (minutesAgo, used) => "{\"t\":" + Now.AddMinutes(-minutesAgo).ToUnixTimeMilliseconds() + ",\"u\":{\"fh\":" + used + ",\"sd\":11}}";
+            Func<string, QuotaState> read = samples => Claude(AiQuotaReader.ParseClaudeHistory(Json.Parse("{\"samples\":[" + samples + "]}")));
+            TestMain.Eq(75, read(sample(300, 10) + "," + sample(5, 25) + "," + sample(60, 1)).Percent, "Historial: usa la muestra mas reciente");
+            QuotaState old = read(sample(120, 0));
+            TestMain.Eq(true, old.Stale && old.Detail.EndsWith("Dato de hace 2 h"), "Dato viejo queda avisado");
+            old = read(sample(600, 0));
+            TestMain.Eq(null, old.Percent, "Tras 5h no inventa 100%");
+            TestMain.Eq(true, old.Detail.StartsWith("7d: 89%"), "La semana sigue siendo valida");
+            TestMain.Eq(Now, AiQuotaReader.ParseClaudeHistory(Json.Parse("{\"samples\":[{\"t\":" + Now.ToUnixTimeSeconds() + ",\"u\":{\"fh\":1}}]}")).At, "Epoch en segundos");
+            TestMain.Eq(Now, AiQuotaReader.ParseClaudeHistory(Json.Parse("{\"samples\":[{\"t\":\"2026-01-01T12:00:00Z\",\"u\":{\"fh\":1}}]}")).At, "Fecha ISO");
+        }
+
+        public static void ClaudeFolders()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "creaisland-" + Guid.NewGuid().ToString("N")), local = Path.Combine(root, "Local");
+            string msix = Path.Combine(local, @"Packages\Claude_abc\LocalCache");
+            Directory.CreateDirectory(Path.Combine(msix, @"Roaming\Claude"));
+            Directory.CreateDirectory(Path.Combine(msix, @"Local\Claude-Data\perfil"));
+            try
+            {
+                var files = AiQuotaReader.ClaudeHistoryFiles(Path.Combine(root, "Roaming"), local).ToList();
+                TestMain.Eq(true, files.Contains(Path.Combine(msix, @"Roaming\Claude\plan-usage-history.json")), "Carpeta de Claude MSIX");
+                TestMain.Eq(3, files.Count, "Clasica, MSIX y perfil MSIX");
+            }
+            finally { Directory.Delete(root, true); }
         }
 
         public static void Gemini()
@@ -66,7 +95,7 @@ namespace CreaIsland.Tests
             var a = Apply(AiQuotaReader.ParseAntigravitySummary(Json.Parse("{\"response\":{\"groups\":[{\"displayName\":\"Gemini\",\"buckets\":[{\"window\":\"weekly\",\"remaining\":{\"remainingFraction\":0.4}},{\"window\":\"5h\",\"remaining\":{\"remainingFraction\":0.9}}]},{\"displayName\":\"Otro\",\"buckets\":[{\"window\":\"5h\",\"remainingFraction\":0.1}]}]}}")));
             TestMain.Eq(90, a.Percent, "Antigravity 5h");
             var m = Apply(AiQuotaReader.ParseAntigravityModels(Json.Parse("{\"clientModelConfigs\":[{\"label\":\"Gemini 3 Pro\",\"quotaInfo\":{\"remainingFraction\":0.5}},{\"label\":\"Gemini 3 Flash Lite\",\"quotaInfo\":{\"remainingFraction\":0.01}},{\"label\":\"Gemini 3 Flash\",\"quotaInfo\":{\"remainingFraction\":0.8}}]}")));
-            TestMain.Eq("Pro: 50% disp.  |  Flash: 80% disp.", m.Detail, "Modelos Antigravity");
+            TestMain.Eq("Pro: 50%\nFlash: 80%", m.Detail, "Modelos Antigravity");
             var c = Apply(AiQuotaReader.ParseGeminiCli(Json.Parse("{\"buckets\":[{\"modelId\":\"gemini-pro\",\"remainingFraction\":0},{\"modelId\":\"gemini-flash-lite\",\"remainingFraction\":0.2}]}")));
             TestMain.Eq(0, c.Percent, "Gemini CLI agotado");
         }
@@ -181,11 +210,18 @@ namespace CreaIsland.Tests
     /// <summary>Reproductor simulado para ver la isla sin Windows Media.</summary>
     internal sealed class FakeMedia : IMediaService
     {
+        public static bool Second;
+
         public Task<MediaSnapshot> ReadAsync(Func<string, BitmapSource> cachedArt)
         {
             var s = new MediaSnapshot { HasSession = true, IsPlaying = true, Source = "Spotify", Title = "Bohemian Rhapsody", Artist = "Queen", Album = "A Night at the Opera", HasTimeline = true, EndTicks = TimeSpan.FromSeconds(355).Ticks, PosTicks = TimeSpan.FromSeconds(140).Ticks, TrackKey = "demo" };
             var px = new byte[96 * 96 * 4];
             for (int i = 0; i < px.Length; i += 4) { px[i] = 180; px[i + 1] = (byte)(i / 192 % 256); px[i + 2] = 120; px[i + 3] = 255; }
+            if (Second)
+            {
+                s.Title = "Ocarina"; s.Artist = "Airbag"; s.Album = "El Club de la Pelea II"; s.TrackKey = "demo2";
+                for (int i = 0; i < px.Length; i += 4) { px[i] = 20; px[i + 1] = (byte)(i / 384 % 128); px[i + 2] = 200; }
+            }
             s.Thumb = BitmapSource.Create(96, 96, 96, 96, PixelFormats.Bgra32, null, px, 96 * 4);
             s.Thumb.Freeze();
             return Task.FromResult(s);
@@ -211,14 +247,15 @@ namespace CreaIsland.Tests
                 After(5, () =>
                 {
                     Set(island, "_hw", new HwState { CpuPct = 23, RamPct = 61, GpuPct = 78, CpuTempC = 58, GpuTempC = 64, Fps = 144, RamUsedGb = 19.5, RamTotalGb = 32, NetDownBps = 5.2e6, NetUpBps = 3e5 });
-                    Set(island, "_ai", new AiState { UpdatedAt = "12:00", Gemini = new QuotaState { Available = true, Visible = true, Percent = 94, Source = "Antigravity", Detail = "5h: 94% disp." }, Claude = new QuotaState { Available = true, Visible = true, Percent = 22, Source = "Claude Code", Detail = "5h: 22% disp. (rst 1h 3m)" } });
+                    Set(island, "_ai", new AiState { UpdatedAt = "12:00", Gemini = new QuotaState { Available = true, Visible = true, Percent = 94, Source = "Antigravity", Detail = "5h: 94% \u00B7 renueva en 3h 20m\n7d: 99% \u00B7 renueva en 2d 6h" }, Claude = new QuotaState { Available = true, Visible = true, Percent = 87, Source = "Claude Code", Detail = "5h: 87% \u00B7 renueva en 4h 2m\n7d: 87% \u00B7 renueva en 2d 9h" } });
                     Call(island, "ShowBluetooth", new List<BtDevice> { new BtDevice { Name = "WH-1000XM4", Percent = 70 }, new BtDevice { Name = "MX Master 3", Percent = 15 } });
                     Call(island, "ShowHardware");
                     Call(island, "ShowAi");
                     Save(island, png.Replace(".png", "-compacta.png"));
                     Call(island, "Expand");
                 });
-                After(6, () => { Save(island, png); app.Shutdown(); });
+                After(6.5, () => { Save(island, png); FakeMedia.Second = true; });
+                After(10, () => { Save(island, png.Replace(".png", "-2.png")); app.Shutdown(); });
                 app.Run();
             }
             return 0;
