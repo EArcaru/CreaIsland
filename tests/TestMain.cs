@@ -36,6 +36,14 @@ namespace CreaIsland.Tests
                 Console.WriteLine((ClaudeCli.Find() ?? "sin Claude Code") + " -> " + (r == null ? "sin datos" : "5h " + r.FiveUsed + "% usado, semana " + r.WeekUsed + "% usado"));
                 return 0;
             }
+            if (args.Length == 2 && args[0] == "url") // Wine no tiene explorer: esta ventana hace de escritorio
+            {
+                var desk = new Window { Width = 50, Height = 50 };
+                desk.Show();
+                SetShellWindow(new System.Windows.Interop.WindowInteropHelper(desk).Handle);
+                CreaIsland.Native.UserProcess.OpenUrl(args[1]);
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "vivo") return Demo.Live(int.Parse(args[1]));
             if (args.Length == 2 && args[0] == "demo") return Demo.Run(args[1]);
             foreach (MethodInfo m in typeof(Checks).GetMethods(BindingFlags.Static | BindingFlags.Public))

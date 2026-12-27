@@ -16,6 +16,9 @@ Usage is requested from the Antigravity app itself, inside your computer.
 4. OPTIONAL COMPONENTS
 If you agree to install PawnIO or Claude Code, Windows downloads them with winget.
 
+5. SUPPORT CREAISLAND
+If you click that option in the tray menu, a GitHub page opens in your browser.
+
 CreaIsland does not read, store or send your passwords or your Claude or Google sessions.
 
 ON YOUR COMPUTER

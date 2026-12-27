@@ -51,6 +51,13 @@ namespace CreaIsland.Native
             }
         }
 
+        /// <summary>Abre una direccion en el navegador del usuario, sin elevarlo.</summary>
+        public static void OpenUrl(string url)
+        {
+            string system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            Run("\"" + System.IO.Path.Combine(system, "rundll32.exe") + "\" url.dll,FileProtocolHandler " + url, system, true, 0);
+        }
+
         private static bool IsElevated()
         {
             using (WindowsIdentity id = WindowsIdentity.GetCurrent())

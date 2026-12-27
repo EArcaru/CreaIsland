@@ -52,6 +52,9 @@ Política completa: [PRIVACIDAD.txt](PRIVACIDAD.txt). En resumen:
 ## Desinstalación
 Desde **Configuración → Aplicaciones instaladas → CreaIsland**, o con `Desinstalar.bat` si instalaste desde el código. Pide administrador si hace falta, quita la tarea, los archivos y las preferencias, y avisa si algo no se pudo borrar. El driver PawnIO se conserva porque otras apps pueden usarlo.
 
+## Apoyar
+CreaIsland es gratis. [Así puedes ayudar](APOYAR.md).
+
 ## Code signing policy
 CreaIsland todavía no está firmada. La política completa está en [FIRMA.md](FIRMA.md).
 

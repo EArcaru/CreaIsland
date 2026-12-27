@@ -17,7 +17,7 @@ namespace CreaIsland.UI
         private readonly ToolStripMenuItem _track, _ai, _play, _toggle, _top, _onlineArt;
         private readonly List<ToolStripMenuItem> _sizes = new List<ToolStripMenuItem>();
 
-        public event Action PlayPause, Next, Previous, ToggleIsland, ToggleAlwaysVisible, ToggleOnlineArt, Center, RefreshAi, ConnectClaude, Exit;
+        public event Action PlayPause, Next, Previous, ToggleIsland, ToggleAlwaysVisible, ToggleOnlineArt, Center, RefreshAi, ConnectClaude, Support, Exit;
         public event Action<double> ScaleSelected;
 
         public TrayMenu()
@@ -46,6 +46,7 @@ namespace CreaIsland.UI
             Item(Lang.T("Conectar uso de Claude en vivo", "Connect live Claude usage"), () => ConnectClaude());
             _onlineArt = Item("", () => ToggleOnlineArt());
             _menu.Items.Add(new ToolStripSeparator());
+            Item(Lang.T("Apoyar CreaIsland \u2665", "Support CreaIsland \u2665"), () => Support());
             Item(Lang.T("Salir", "Exit"), () => Exit());
 
             _tray.ContextMenuStrip = _menu;

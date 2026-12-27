@@ -96,6 +96,7 @@ namespace CreaIsland.UI
                 ConnectClaude();
             };
             _tray.ConnectClaude += ConnectClaude;
+            _tray.Support += OpenSupport;
 
             _btPill = Find<Border>("CompactBtPill");
             _btIcon = Find<Path>("CompactBtIcon");
@@ -221,6 +222,19 @@ namespace CreaIsland.UI
             ShowAi();
             RecenterLater();
             if (opened) RefreshAi();
+        }
+
+        // Una pagina del repositorio: los medios de apoyo cambian sin tener que actualizar la app.
+        private static readonly string SupportUrl = "https://github.com/EArcaru/CreaIsland/blob/main/" + Lang.T("APOYAR.md", "SUPPORT.md");
+
+        private static void OpenSupport()
+        {
+            try { CreaIsland.Native.UserProcess.OpenUrl(SupportUrl); }
+            catch (Exception ex)
+            {
+                Log.Once("Support", ex);
+                System.Windows.Forms.MessageBox.Show(SupportUrl, "CreaIsland");
+            }
         }
 
         private bool _connecting;

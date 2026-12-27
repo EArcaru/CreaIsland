@@ -22,6 +22,9 @@ Uninstall it from **Settings → Installed apps → CreaIsland**.
 ## Privacy
 No servers, ads or tracking. Read the [privacy policy](PRIVACY.txt).
 
+## Support
+CreaIsland is free. [Here is how you can help](SUPPORT.md).
+
 ## Code signing policy
 CreaIsland is not signed yet. See the [code signing policy](FIRMA.md) (in Spanish).
 
