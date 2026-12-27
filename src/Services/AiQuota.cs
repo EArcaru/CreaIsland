@@ -333,7 +333,9 @@ namespace CreaIsland.Services
         }
 
         private static ClaudeReading _claudeApi;
-        private static DateTimeOffset _claudeApiNext;
+        private static DateTimeOffset _claudeApiNext, _claudeCliNext;
+        /// <summary>Con un juego a pantalla completa no se abre ningun proceso.</summary>
+        public static volatile bool GameActive;
         private static string _rejectedToken, _apiStatus = "", _lastTrace;
 
         private static async Task<QuotaState> ReadClaudeAsync()
@@ -345,6 +347,8 @@ namespace CreaIsland.Services
 
             try { await PollClaudeApiAsync().ConfigureAwait(false); }
             catch (Exception ex) { _apiStatus = ex.GetType().Name; Log.Once("Claude.Api", ex); }
+            try { RenewWithCli(); }
+            catch (Exception ex) { Log.Once("Claude.Cli", ex); }
 
             // Gana siempre el dato mas nuevo, este donde este.
             ClaudeReading best = _claudeApi;
@@ -363,7 +367,7 @@ namespace CreaIsland.Services
             if (best == null) result.Detail = "Sin datos de uso todavia";
             else best.ApplyTo(result, now);
             if (result.Stale || best == null)
-                result.Help = "Claude Desktop solo guarda este dato de vez en cuando.\nPara verlo en vivo, inicia sesion en Claude Code (" + _apiStatus + ").";
+                result.Help = "Haz clic para conectar Claude y ver el uso en vivo.\nEstado: " + _apiStatus;
             string trace = "Claude: api=" + _apiStatus + "; dato=" + (best == null ? "ninguno" : best.Source + " de las " + best.At.ToLocalTime().ToString("dd/MM HH:mm"));
             if (trace != _lastTrace) { _lastTrace = trace; Log.Trace(trace); }
             return result;
@@ -382,7 +386,7 @@ namespace CreaIsland.Services
             string token = Json.Str(auth, "accessToken");
             double expires = Json.Num(auth, "expiresAt") ?? 0;
             if (string.IsNullOrWhiteSpace(token)) { _apiStatus = "sin sesion de Claude Code"; return; }
-            if (token == _rejectedToken || (expires > 0 && expires <= now.ToUnixTimeMilliseconds())) { _apiStatus = "sesion de Claude Code expirada"; return; }
+            if (token == _rejectedToken || (expires > 0 && expires <= now.ToUnixTimeMilliseconds())) { _apiStatus = Expired; return; }
 
             _claudeApiNext = now.AddMinutes(3);
             var req = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/api/oauth/usage");
@@ -396,13 +400,26 @@ namespace CreaIsland.Services
                     ClaudeReading r = ParseClaudeUsage(Json.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(false)), now);
                     if (r != null) _claudeApi = r;
                 }
-                else if ((int)resp.StatusCode == 401) _rejectedToken = token;
+                else if ((int)resp.StatusCode == 401) { _rejectedToken = token; _apiStatus = Expired; }
                 else if ((int)resp.StatusCode == 429)
                 {
                     TimeSpan wait = resp.Headers.RetryAfter == null ? TimeSpan.Zero : resp.Headers.RetryAfter.Delta ?? TimeSpan.Zero;
                     _claudeApiNext = now + (wait > TimeSpan.FromMinutes(10) ? wait : TimeSpan.FromMinutes(10));
                 }
             }
+        }
+
+        private const string Expired = "sesion de Claude Code expirada";
+
+        // La sesion caduca cada pocas horas: Claude Code la renueva solo al pedirle el uso.
+        private static void RenewWithCli()
+        {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            if (_apiStatus != Expired || GameActive || now < _claudeCliNext) return;
+            _claudeCliNext = now.AddMinutes(5);
+            ClaudeReading r = ClaudeCli.ReadUsage();
+            _apiStatus = r == null ? Expired : "claude /usage";
+            if (r != null) _claudeApi = r;
         }
 
         internal static ClaudeReading ParseClaudeUsage(object json, DateTimeOffset at)

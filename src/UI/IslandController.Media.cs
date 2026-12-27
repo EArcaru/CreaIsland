@@ -71,7 +71,7 @@ namespace CreaIsland.UI
                 bar.RenderTransform = new ScaleTransform(1, 0.25);
                 bar.Background = _accent;
             }
-            _seekBar.Background = _accent;
+            _seekBar.Background = Find<Button>("BtnPlay").Background = _accent;
             _glow.Background = _panelGlow.Background = new LinearGradientBrush(new GradientStopCollection { _glowStart, _glowEnd }, new Point(0, 0), new Point(0.6, 0.6));
             _btnLoop = new[] { Find<Button>("BtnLoop"), Find<Button>("CompactBtnLoop") };
 

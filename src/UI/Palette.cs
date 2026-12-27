@@ -20,7 +20,7 @@ namespace CreaIsland.UI
         /// <summary>Barras de cuota: verde &gt;30%, ambar 15-30%, rojo &lt;15%.</summary>
         public static Brush Energy(int remaining) { return remaining < 15 ? Red : remaining <= 30 ? Amber : EnergyHigh; }
 
-        public static readonly Geometry PlayIcon = G("M 0,0 L 10,6 L 0,12 Z"), PauseIcon = G("M 0,0 L 3.5,0 L 3.5,12 L 0,12 Z M 6.5,0 L 10,0 L 10,12 L 6.5,12 Z");
+        public static readonly Geometry PlayIcon = G("M 4.9,3 L 4.9,13 L 13,8 Z"), PauseIcon = G("M 3.7,3.2 L 6.3,3.2 L 6.3,12.8 L 3.7,12.8 Z M 9.7,3.2 L 12.3,3.2 L 12.3,12.8 L 9.7,12.8 Z");
         private static readonly Color DefaultAccent = Color.FromRgb(0xE4, 0xE4, 0xE7);
 
         /// <summary>Color dominante de la caratula, aclarado para que se lea sobre negro. Gris claro si no hay color.</summary>

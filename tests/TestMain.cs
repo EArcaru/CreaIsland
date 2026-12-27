@@ -21,6 +21,19 @@ namespace CreaIsland.Tests
         private static int Main(string[] args)
         {
             if (args.Length == 7 && args[0] == "ventana") return FullscreenChecks.Window(args);
+            if (args.Length >= 1 && args[0] == "cli") // consulta real al Claude Code instalado
+            {
+                if (args.Length > 1) // Wine no tiene explorer: esta ventana hace de escritorio
+                {
+                    var desk = new Window { Width = 50, Height = 50 };
+                    desk.Show();
+                    SetShellWindow(new System.Windows.Interop.WindowInteropHelper(desk).Handle);
+                }
+                Directory.CreateDirectory(AppPaths.DataDir);
+                AiQuotaReader.ClaudeReading r = ClaudeCli.ReadUsage();
+                Console.WriteLine((ClaudeCli.Find() ?? "sin Claude Code") + " -> " + (r == null ? "sin datos" : "5h " + r.FiveUsed + "% usado, semana " + r.WeekUsed + "% usado"));
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "vivo") return Demo.Live(int.Parse(args[1]));
             if (args.Length == 2 && args[0] == "demo") return Demo.Run(args[1]);
             foreach (MethodInfo m in typeof(Checks).GetMethods(BindingFlags.Static | BindingFlags.Public))
@@ -32,6 +45,9 @@ namespace CreaIsland.Tests
             Console.WriteLine((_total - _failed) + "/" + _total + " comprobaciones correctas");
             return _failed == 0 ? 0 : 1;
         }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetShellWindow(IntPtr hwnd);
 
         public static void Eq(object expected, object actual, string what)
         {
@@ -75,6 +91,40 @@ namespace CreaIsland.Tests
             TestMain.Eq("5h --; 7d 89", Rows(old), "5h sin dato vigente; la semana sigue valida");
             TestMain.Eq(Now, AiQuotaReader.ParseClaudeHistory(Json.Parse("{\"samples\":[{\"t\":" + Now.ToUnixTimeSeconds() + ",\"u\":{\"fh\":1}}]}")).At, "Epoch en segundos");
             TestMain.Eq(Now, AiQuotaReader.ParseClaudeHistory(Json.Parse("{\"samples\":[{\"t\":\"2026-01-01T12:00:00Z\",\"u\":{\"fh\":1}}]}")).At, "Fecha ISO");
+        }
+
+        public static void ClaudeCliUsage()
+        {
+            var at = new DateTimeOffset(2026, 12, 27, 14, 0, 0, TimeSpan.FromHours(-5));
+            var r = ClaudeCli.ParseUsage("You are using your subscription\n\nCurrent session: 15% used \u00B7 resets 6:10pm (America/Lima)\nCurrent week (all models): 13% used \u00B7 resets Jan 2 at 3am (America/Lima)\nCurrent week (Sonnet only): 90% used", at);
+            TestMain.Eq(15.0, r.FiveUsed, "claude /usage: 5 horas");
+            TestMain.Eq(13.0, r.WeekUsed, "claude /usage: semana");
+            TestMain.Eq("4h 10m", AiQuotaReader.FormatReset(r.FiveReset, at), "Renovacion en hora local");
+            TestMain.Eq("5d 13h", AiQuotaReader.FormatReset(r.WeekReset, at), "Renovacion que cruza de anio");
+            r = ClaudeCli.ParseUsage("Current session\n  \u2588\u2588  7% used\n  Resets 11pm (America/Lima)\n\nCurrent week (all models)\n  40% used", at);
+            TestMain.Eq("7/40", r.FiveUsed + "/" + r.WeekUsed, "Formato en varias lineas");
+            TestMain.Eq("9h 0m", AiQuotaReader.FormatReset(r.FiveReset, at), "Renovacion en otra linea");
+            TestMain.Eq(null, ClaudeCli.ParseUsage("Not logged in \u00B7 Please run /login", at), "Sin sesion no inventa datos");
+        }
+
+        public static void ClaudeCliFolders()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "creaisland-" + Guid.NewGuid().ToString("N")), local = Path.Combine(root, "Local");
+            string bundle = Path.Combine(local, @"Packages\Claude_abc\LocalCache\Roaming\Claude\claude-code");
+            foreach (string v in new[] { "2.1.9", "2.1.120" })
+            {
+                Directory.CreateDirectory(Path.Combine(bundle, v));
+                File.WriteAllText(Path.Combine(bundle, v, "claude.exe"), "");
+            }
+            try
+            {
+                TestMain.Eq(Path.Combine(bundle, @"2.1.120\claude.exe"), ClaudeCli.Find(root, Path.Combine(root, "Roaming"), local, ""), "Usa la version mas nueva incluida en la app");
+                string bin = Path.Combine(root, @".local\bin");
+                Directory.CreateDirectory(bin);
+                File.WriteAllText(Path.Combine(bin, "claude.exe"), "");
+                TestMain.Eq(Path.Combine(bin, "claude.exe"), ClaudeCli.Find(root, Path.Combine(root, "Roaming"), local, ""), "Prefiere Claude Code instalado");
+            }
+            finally { Directory.Delete(root, true); }
         }
 
         public static void ClaudeFolders()
@@ -277,11 +327,13 @@ namespace CreaIsland.Tests
                 {
                     Save(island, png);
                     FakeMedia.Second = true;
-                    Set(island, "_ai", new AiState { Gemini = new QuotaState { Available = true, Visible = true, Percent = 100, Windows = Two(100, "en 4h 54m", 99, "en 2d 6h") }, Claude = new QuotaState { Available = true, Visible = true, Stale = true, Percent = 100, Note = "hace 55 min", Windows = Two(100, "", 89, "") } });
+                    Set(island, "_ai", new AiState { Gemini = new QuotaState { Available = true, Visible = true, Percent = 100, Windows = Two(100, "en 4h 54m", 99, "en 2d 6h") }, Claude = new QuotaState { Available = true, Visible = true, Stale = true, Percent = 100, Note = "hace 55 min", Help = "x", Windows = Two(100, "", 89, "") } });
                     Call(island, "ShowAi");
                 });
                 After(10, () => { Save(island, png.Replace(".png", "-2.png")); Call(island, "Collapse"); });
-                After(11, () => { Save(island, png.Replace(".png", "-3.png")); app.Shutdown(); });
+                After(11, () => { Save(island, png.Replace(".png", "-3.png")); new FakeMedia().ToggleAsync(); });
+                After(13, () => { Save(island, png.Replace(".png", "-4.png")); Call(island, "Expand"); });
+                After(14, () => { Save(island, png.Replace(".png", "-5.png")); app.Shutdown(); });
                 app.Run();
             }
             return 0;

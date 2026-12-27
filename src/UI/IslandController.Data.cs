@@ -89,6 +89,13 @@ namespace CreaIsland.UI
             _cldCol = Find<ColumnDefinition>("DetailClaudeCol");
             _gGem = FindAiCard("Gemini");
             _gCld = FindAiCard("Claude");
+            _gCld.Card.MouseLeftButtonDown += (s, e) =>
+            {
+                if (_ai.Claude.Help.Length == 0) return;
+                e.Handled = true; // no arrastra la isla
+                ConnectClaude();
+            };
+            _tray.ConnectClaude += ConnectClaude;
 
             _btPill = Find<Border>("CompactBtPill");
             _btIcon = Find<Path>("CompactBtIcon");
@@ -216,6 +223,23 @@ namespace CreaIsland.UI
             if (opened) RefreshAi();
         }
 
+        private void ConnectClaude()
+        {
+            try
+            {
+                string exe = ClaudeCli.Find();
+                if (exe == null && System.Windows.Forms.MessageBox.Show(
+                    "Para ver el uso de Claude en vivo hace falta Claude Code, el programa oficial de Anthropic.\n\n\u00BFInstalarlo ahora con winget e iniciar sesion?",
+                    "CreaIsland", System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Question) != System.Windows.Forms.DialogResult.Yes) return;
+                ClaudeCli.OpenLogin(exe);
+            }
+            catch (Exception ex)
+            {
+                Log.Once("Claude.Connect", ex);
+                System.Windows.Forms.MessageBox.Show("No se pudo abrir el inicio de sesion.\nAbre una terminal y ejecuta: claude auth login", "CreaIsland");
+            }
+        }
+
         private static QuotaState Presence(bool on, QuotaState last, QuotaState current)
         {
             if (on && last != null) return last.Clone();
@@ -267,7 +291,8 @@ namespace CreaIsland.UI
                 card.Gauges[i].Set(w.Pct, w.Pct == null ? "--" : about + w.Pct + "% libre", fallback);
                 if (w.Pct != null) card.Gauges[i].Bar.Background = q.Stale ? Palette.Muted : Palette.Energy(w.Pct.Value);
             }
-            card.Note.Text = q.Note;
+            card.Note.Text = q.Help.Length == 0 ? q.Note : q.Note + (q.Note.Length > 0 ? " \u00B7 " : "") + "Conectar";
+            card.Card.Cursor = q.Help.Length == 0 ? null : System.Windows.Input.Cursors.Hand;
             card.Meta.Text = q.Detail;
             card.Meta.Visibility = Show(count == 0);
             card.Card.ToolTip = q.Help.Length == 0 ? null : q.Help;

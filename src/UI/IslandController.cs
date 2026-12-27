@@ -291,7 +291,8 @@ namespace CreaIsland.UI
             var mon = Forms.Screen.FromPoint(new System.Drawing.Point((left + right) / 2, Math.Max(0, top + 10))).Bounds;
 
             // Pantalla completa: siempre oculta y sin reaccionar al mouse, incluso con "Siempre visible".
-            if (IsFullscreen(mon, left, right, bottom))
+            AiQuotaReader.GameActive = IsFullscreen(mon, left, right, bottom);
+            if (AiQuotaReader.GameActive)
             {
                 _hoverRevealed = false;
                 _pill.ContextMenu.IsOpen = false;
