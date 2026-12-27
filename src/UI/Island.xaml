@@ -275,7 +275,7 @@
                             <StackPanel x:Name="CompactCldGroup" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
                                 <Viewbox Width="11" Height="11" VerticalAlignment="Center" Margin="0,0,4,0">
                                     <Canvas Width="24" Height="24">
-                                        <Path Data="M 12,2.5 L 12,21.5 M 3.8,7.2 L 20.2,16.8 M 20.2,7.2 L 3.8,16.8 M 2.5,12 L 21.5,12" Stroke="#F59E0B" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        <Path Data="M 12,2.5 L 12,21.5 M 3.8,7.2 L 20.2,16.8 M 20.2,7.2 L 3.8,16.8 M 2.5,12 L 21.5,12" Stroke="#D97757" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                                     </Canvas>
                                 </Viewbox>
                                 <TextBlock x:Name="CompactClaudePct" MinWidth="26" Text="--" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" Padding="0,0,2,0" VerticalAlignment="Center"/>

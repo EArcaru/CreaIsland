@@ -15,10 +15,11 @@ namespace CreaIsland.UI
         public static readonly Brush Track = B("#1FFFFFFF");
         public static readonly Brush LoopOff = B("#71717A"), LoopOn = B("#4B89FF"), LoopOnBack = B("#24008599");
         public static readonly FontFamily SmallFont = new FontFamily("Segoe UI Variable Small, Segoe UI");
-        public static readonly Brush EnergyHigh = CreateEnergy();
+        public static readonly Brush EnergyHigh = Gradient(Color.FromRgb(0x38, 0xBD, 0xF8), Color.FromRgb(0x34, 0xD3, 0x99)),
+            ClaudeHigh = Gradient(Color.FromRgb(0xC9, 0x5F, 0x3F), Color.FromRgb(0xF0, 0xA0, 0x7C)); // terracota de Claude
 
-        /// <summary>Barras de cuota: verde &gt;30%, ambar 15-30%, rojo &lt;15%.</summary>
-        public static Brush Energy(int remaining) { return remaining < 15 ? Red : remaining <= 30 ? Amber : EnergyHigh; }
+        /// <summary>Barras de cuota: color del servicio &gt;30%, ambar 15-30%, rojo &lt;15%.</summary>
+        public static Brush Energy(int remaining, Brush high) { return remaining < 15 ? Red : remaining <= 30 ? Amber : high; }
 
         public static readonly Geometry PlayIcon = G("M 4.9,3 L 4.9,13 L 13,8 Z"), PauseIcon = G("M 3.7,3.2 L 6.3,3.2 L 6.3,12.8 L 3.7,12.8 Z M 9.7,3.2 L 12.3,3.2 L 12.3,12.8 L 9.7,12.8 Z");
         private static readonly Color DefaultAccent = Color.FromRgb(0xE4, 0xE4, 0xE7);
@@ -99,9 +100,9 @@ namespace CreaIsland.UI
             return new Platform { Back = B(back), Border = B(border), Fore = B(fore), Icon = G(icon) };
         }
 
-        private static Brush CreateEnergy()
+        private static Brush Gradient(Color from, Color to)
         {
-            var b = new LinearGradientBrush(Color.FromRgb(0x38, 0xBD, 0xF8), Color.FromRgb(0x34, 0xD3, 0x99), 0.0);
+            var b = new LinearGradientBrush(from, to, 0.0);
             b.Freeze();
             return b;
         }

@@ -270,8 +270,8 @@ namespace CreaIsland.UI
             _aiGap.Width = new GridLength(gem && cld ? 8 : 0);
 
             double fallback = gem && cld ? 165.0 : 320.0;
-            ShowQuota(_ai.Gemini, _cGemPct, _gGem, fallback);
-            ShowQuota(_ai.Claude, _cCldPct, _gCld, fallback);
+            ShowQuota(_ai.Gemini, _cGemPct, _gGem, fallback, Palette.EnergyHigh);
+            ShowQuota(_ai.Claude, _cCldPct, _gCld, fallback, Palette.ClaudeHigh);
 
             var parts = new List<string>();
             if (gem) parts.Add("Gemini " + _cGemPct.Text);
@@ -280,7 +280,7 @@ namespace CreaIsland.UI
             UpdateExpandedHeight();
         }
 
-        private static void ShowQuota(QuotaState q, TextBlock compact, AiCard card, double fallback)
+        private static void ShowQuota(QuotaState q, TextBlock compact, AiCard card, double fallback, Brush high)
         {
             string about = q.Stale ? "~" : "";
             int? pct = q.Available ? q.Percent : null;
@@ -296,7 +296,7 @@ namespace CreaIsland.UI
                 card.Labels[i].Text = w.Label == "5h" ? "5 horas" : w.Label == "7d" ? "Semana" : w.Label;
                 card.Resets[i].Text = w.Reset.Length == 0 ? "" : "renueva " + w.Reset;
                 card.Gauges[i].Set(w.Pct, w.Pct == null ? "--" : about + w.Pct + "% libre", fallback);
-                if (w.Pct != null) card.Gauges[i].Bar.Background = q.Stale ? Palette.Muted : Palette.Energy(w.Pct.Value);
+                if (w.Pct != null) card.Gauges[i].Bar.Background = q.Stale ? Palette.Muted : Palette.Energy(w.Pct.Value, high);
             }
             card.Note.Text = q.Help.Length == 0 ? q.Note : q.Note + (q.Note.Length > 0 ? " \u00B7 " : "") + "Conectar";
             card.Card.Cursor = q.Help.Length == 0 ? null : System.Windows.Input.Cursors.Hand;

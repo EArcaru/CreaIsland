@@ -34,7 +34,7 @@ Las preferencias y los registros (`startup.log`, `last_error.log`) están en `%L
 
 ## Privacidad
 - Los tokens de Gemini y Claude solo se leen del equipo y se envían a su propio servicio para consultar la cuota.
-- El uso de Claude en vivo necesita iniciar sesión una vez en Claude Code (bandeja: **Conectar uso de Claude en vivo**). Si la sesión caduca, la isla ejecuta `claude -p "/usage"`, que no gasta cuota, para que Claude Code la renueve. Siempre se ejecuta sin permisos de administrador.
+- El uso de Claude en vivo necesita iniciar sesión una vez en Claude Code (bandeja: **Conectar uso de Claude en vivo**). Es opcional: sin Claude abierto, su tarjeta no aparece. La isla pregunta el uso con `claude -p "/usage"`, que no gasta cuota, y solo si eso no da el dato lo consulta directamente con esa sesión. Siempre se ejecuta sin permisos de administrador.
 - Si una canción no trae carátula, se busca por artista y título en iTunes. Solo se hace con apps de música, nunca con videos del navegador, y se puede desactivar en la bandeja: **Caratulas de internet**.
 
 ## Desarrollo

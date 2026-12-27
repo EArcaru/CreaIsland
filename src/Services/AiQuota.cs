@@ -345,10 +345,11 @@ namespace CreaIsland.Services
             result.Visible = true;
             result.Source = "Claude";
 
-            try { await PollClaudeApiAsync().ConfigureAwait(false); }
-            catch (Exception ex) { _apiStatus = ex.GetType().Name; Log.Once("Claude.Api", ex); }
-            try { RenewWithCli(); }
+            bool official = false;
+            try { official = ReadWithCli(); }
             catch (Exception ex) { Log.Once("Claude.Cli", ex); }
+            try { if (!official) await PollClaudeApiAsync().ConfigureAwait(false); }
+            catch (Exception ex) { _apiStatus = ex.GetType().Name; Log.Once("Claude.Api", ex); }
 
             // Gana siempre el dato mas nuevo, este donde este.
             ClaudeReading best = _claudeApi;
@@ -378,9 +379,7 @@ namespace CreaIsland.Services
         {
             DateTimeOffset now = DateTimeOffset.UtcNow;
             if (now < _claudeApiNext) return;
-            string dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
-            if (string.IsNullOrWhiteSpace(dir)) dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
-            string cred = Path.Combine(dir, ".credentials.json");
+            string cred = CredentialsFile();
             if (!File.Exists(cred)) { _apiStatus = "sin sesion de Claude Code"; return; }
             object auth = Json.Get(Json.Parse(ReadShared(cred)), "claudeAiOauth");
             string token = Json.Str(auth, "accessToken");
@@ -411,15 +410,27 @@ namespace CreaIsland.Services
 
         private const string Expired = "sesion de Claude Code expirada";
 
-        // La sesion caduca cada pocas horas: Claude Code la renueva solo al pedirle el uso.
-        private static void RenewWithCli()
+        private static bool _cliWorks;
+
+        // Via oficial y preferida: Claude Code consulta el uso y renueva su propia sesion.
+        // Devuelve false si no da el dato; entonces se usa la consulta directa.
+        private static bool ReadWithCli()
         {
+            if (!File.Exists(CredentialsFile())) { _cliWorks = false; _claudeCliNext = DateTimeOffset.MinValue; return false; }
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            if (_apiStatus != Expired || GameActive || now < _claudeCliNext) return;
+            if (GameActive || now < _claudeCliNext) return _cliWorks;
             _claudeCliNext = now.AddMinutes(5);
             ClaudeReading r = ClaudeCli.ReadUsage();
-            _apiStatus = r == null ? Expired : "claude /usage";
-            if (r != null) _claudeApi = r;
+            _cliWorks = r != null;
+            if (_cliWorks) { _claudeApi = r; _apiStatus = "claude /usage"; }
+            return _cliWorks;
+        }
+
+        private static string CredentialsFile()
+        {
+            string dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+            if (string.IsNullOrWhiteSpace(dir)) dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+            return Path.Combine(dir, ".credentials.json");
         }
 
         internal static ClaudeReading ParseClaudeUsage(object json, DateTimeOffset at)

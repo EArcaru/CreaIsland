@@ -30,6 +30,7 @@ namespace CreaIsland.Services
         private readonly GameFps _game = new GameFps();
         private readonly bool _isAdmin = IsAdmin();
         private LhmReader _lhm;
+        private System.Threading.Tasks.Task<LhmReader> _lhmLoading;
         private bool _cpuDiagLogged;
 
         private ulong _prevIdle, _prevTotal;
@@ -47,8 +48,14 @@ namespace CreaIsland.Services
             Safe("RAM", () => ReadRam(s));
             if (_isAdmin && _lhm == null && Due("LHM"))
             {
-                try { _lhm = new LhmReader(); }
-                catch (Exception ex) { Log.Once("LHM", ex); Backoff("LHM", 300); }
+                // Abrir los sensores tarda varios segundos: mientras tanto CPU, RAM y GPU ya se muestran.
+                if (_lhmLoading == null) _lhmLoading = System.Threading.Tasks.Task.Run(() => new LhmReader());
+                else if (_lhmLoading.IsCompleted)
+                {
+                    try { _lhm = _lhmLoading.Result; }
+                    catch (Exception ex) { Log.Once("LHM", ex); Backoff("LHM", 300); }
+                    _lhmLoading = null;
+                }
             }
             Safe("CPU temp", () => ReadCpuTemp(s));
             Safe("GPU", () => ReadGpu(s));
