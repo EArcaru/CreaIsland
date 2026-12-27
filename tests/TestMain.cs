@@ -58,6 +58,7 @@ namespace CreaIsland.Tests
                 return 0;
             }
             if (args.Length == 2 && args[0] == "vivo") return Demo.Live(int.Parse(args[1]));
+            if (args.Length == 2 && args[0] == "capturas") return Demo.Store(args[1]);
             if (args.Length == 2 && args[0] == "demo") return Demo.Run(args[1]);
             foreach (MethodInfo m in typeof(Checks).GetMethods(BindingFlags.Static | BindingFlags.Public))
             {
@@ -306,6 +307,7 @@ namespace CreaIsland.Tests
     internal sealed class FakeMedia : IMediaService
     {
         public static bool Second;
+        public static int Store; // 1 o 2: canciones y caratulas inventadas para la ficha de la Store
         private static bool _paused;
 
         public Task<MediaSnapshot> ReadAsync(Func<string, BitmapSource> cachedArt)
@@ -318,9 +320,48 @@ namespace CreaIsland.Tests
                 s.Title = "Ocarina"; s.Artist = "Airbag"; s.Album = "El Club de la Pelea II"; s.TrackKey = "demo2";
                 for (int i = 0; i < px.Length; i += 4) { px[i] = 20; px[i + 1] = (byte)(i / 384 % 128); px[i + 2] = 200; }
             }
+            if (Store > 0)
+            {
+                bool one = Store == 1;
+                s.Source = "Media Player";
+                s.Title = one ? Lang.T("Luces del puerto", "Harbor Lights") : Lang.T("Mañana de verano", "Summer Morning");
+                s.Artist = one ? "Marea Azul" : "Los Faroles";
+                s.Album = one ? Lang.T("Costa norte", "North Coast") : Lang.T("Ventanas", "Windows Open");
+                s.TrackKey = "store" + Store;
+                s.Thumb = Cover(one);
+                return Task.FromResult(s);
+            }
             s.Thumb = BitmapSource.Create(96, 96, 96, 96, PixelFormats.Bgra32, null, px, 96 * 4);
             s.Thumb.Freeze();
             return Task.FromResult(s);
+        }
+        private static BitmapSource Cover(bool night)
+        {
+            Func<byte, byte, byte, Color> c = Color.FromRgb;
+            var v = new DrawingVisual();
+            using (DrawingContext d = v.RenderOpen())
+            {
+                d.DrawRectangle(new LinearGradientBrush(night ? c(24, 40, 120) : c(255, 120, 60), night ? c(40, 190, 220) : c(255, 200, 90), 90), null, new Rect(0, 0, 300, 300));
+                d.DrawEllipse(new SolidColorBrush(night ? c(235, 245, 255) : c(255, 245, 200)), null, new Point(night ? 205 : 150, night ? 90 : 135), night ? 32 : 52, night ? 32 : 52);
+                for (int i = 0; i < 3; i++)
+                {
+                    byte k = (byte)(i * 22);
+                    var g = new StreamGeometry();
+                    using (StreamGeometryContext x = g.Open())
+                    {
+                        x.BeginFigure(new Point(0, 190 + i * 35), true, true);
+                        x.BezierTo(new Point(90, 150 + i * 35), new Point(190, 240 + i * 35), new Point(300, 180 + i * 35), true, false);
+                        x.LineTo(new Point(300, 300), true, false);
+                        x.LineTo(new Point(0, 300), true, false);
+                    }
+                    d.DrawGeometry(new SolidColorBrush(night ? c((byte)(20 - i * 5), (byte)(80 - k), (byte)(140 - k)) : c((byte)(200 - k), (byte)(80 - k), (byte)(60 - i * 12))), null, g);
+                }
+            }
+            var b = new RenderTargetBitmap(300, 300, 96, 96, PixelFormats.Pbgra32);
+            b.Render(v);
+            var o = new FormatConvertedBitmap(b, PixelFormats.Bgra32, null, 0);
+            o.Freeze();
+            return o;
         }
         public Task ToggleAsync() { _paused = !_paused; return Task.FromResult(0); }
         public Task NextAsync() { return Task.FromResult(0); }
@@ -375,6 +416,40 @@ namespace CreaIsland.Tests
                 After(11, () => { Save(island, png.Replace(".png", "-3.png")); new FakeMedia().ToggleAsync(); });
                 After(13, () => { Save(island, png.Replace(".png", "-4.png")); Call(island, "Expand"); });
                 After(14, () => { Save(island, png.Replace(".png", "-5.png")); app.Shutdown(); });
+                app.Run();
+            }
+            return 0;
+        }
+
+        /// <summary>Dibuja la isla con datos de ejemplo para la ficha de la Store (sin temperatura de CPU: ahi casi nunca esta).</summary>
+        public static int Store(string folder)
+        {
+            LibsAssemblyResolver.Register();
+            Directory.CreateDirectory(folder);
+            FakeMedia.Store = 1;
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            using (var island = new IslandController(new FakeMedia()))
+            {
+                ((Config)typeof(IslandController).GetField("_config", Any).GetValue(island)).AlwaysVisible = true;
+                island.Start();
+                string t = Lang.T("en ", "in ");
+                Action<int?> data = fps =>
+                {
+                    Set(island, "_hw", new HwState { CpuPct = 23, RamPct = 48, GpuPct = fps == null ? 12 : 71, Fps = fps, RamUsedGb = 7.7, RamTotalGb = 16, NetDownBps = 5.2e6, NetUpBps = 3e5 });
+                    Set(island, "_ai", new AiState { UpdatedAt = "12:00", Gemini = new QuotaState { Available = true, Visible = true, Percent = 94, Source = "Antigravity", Windows = Two(94, t + "3h 20m", 88, t + "2d 6h") }, Claude = new QuotaState { Available = true, Visible = true, Percent = 72, Source = "Claude Code", Windows = Two(72, t + "4h 2m", 81, t + "3d 9h") } });
+                    Call(island, "ShowBluetooth", new List<BtDevice> { new BtDevice { Name = Lang.T("Audífonos", "Headphones"), Percent = 80 }, new BtDevice { Name = "Mouse", Percent = 55 } });
+                    Call(island, "ShowHardware");
+                    Call(island, "ShowAi");
+                };
+                Action<string> shot = n => Save(island, Path.Combine(folder, n + ".png"));
+                // Sin refrescos reales: pisarian los datos de ejemplo.
+                After(3, () => { foreach (string f in new[] { "_hwBusy", "_btBusy", "_aiBusy" }) Set(island, f, true); });
+                After(5, () => { data(null); });
+                After(5.8, () => { data(null); shot("1"); Call(island, "Expand"); });
+                After(8, () => { data(null); shot("2"); Call(island, "Collapse"); FakeMedia.Store = 2; });
+                After(11, () => { data(144); });
+                After(11.8, () => { data(144); shot("3"); Call(island, "Expand"); });
+                After(14, () => { data(144); shot("4"); app.Shutdown(); });
                 app.Run();
             }
             return 0;

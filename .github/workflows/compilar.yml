@@ -34,6 +34,13 @@ jobs:
           Copy-Item libs salida/pruebas -Recurse -Force
           & salida/pruebas/CreaIsland.Tests.exe
           exit $LASTEXITCODE
+      - name: Imagenes para la ficha de la Store
+        shell: powershell
+        run: |
+          foreach ($i in 'es', 'en') {
+            $env:CREAISLAND_IDIOMA = $i
+            & salida/pruebas/CreaIsland.Tests.exe capturas "$PWD\salida\capturas\$i"
+          }
       - name: Permiso de FPS de la version de la Store
         shell: powershell
         run: |
@@ -67,6 +74,7 @@ jobs:
           path: |
             salida/*.log
             salida/icono-*.png
+            salida/capturas/**
   tienda:
     runs-on: windows-latest
     timeout-minutes: 20
