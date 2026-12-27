@@ -5,7 +5,7 @@ CreaIsland no tiene servidores propios, anuncios ni estadísticas de uso. Su aut
 Solo se conecta a internet en estos casos:
 
 1. CARÁTULAS (se puede desactivar)
-Si una app de música no entrega la carátula de una canción, se envían el artista y el título a la búsqueda de iTunes (itunes.apple.com, de Apple). Nunca se envían títulos de videos del navegador. Puedes desactivarlo durante la instalación o después en la bandeja: "Caratulas de internet".
+Si una app de música no entrega la carátula de una canción, se envían el artista y el título a la búsqueda de iTunes (itunes.apple.com, de Apple). Nunca se envían títulos de videos del navegador. Puedes desactivarlo durante la instalación o después en la bandeja: "Carátulas de internet".
 
 2. USO DE CLAUDE (solo si usas Claude)
 Con Claude abierto y la sesión iniciada en Claude Code, CreaIsland le pide a Claude Code tu porcentaje de uso, y es Claude Code quien consulta a Anthropic. Para no usarlo, cierra esa sesión con: claude auth logout

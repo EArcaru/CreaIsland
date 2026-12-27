@@ -23,30 +23,30 @@ namespace CreaIsland.UI
         public TrayMenu()
         {
             _menu.Renderer = new DarkRenderer();
-            _track = Item("Sin reproduccion", null);
+            _track = Item(Lang.T("Sin reproducción", "Nothing playing"), null);
             _track.Enabled = false;
-            _ai = Item("IA: Gemini -- | Claude --", null);
+            _ai = Item(Lang.T("IA: ", "AI: ") + "Gemini -- | Claude --", null);
             _ai.Enabled = false;
             _menu.Items.Add(new ToolStripSeparator());
-            _play = Item("Play / Pausa", () => PlayPause());
-            Item("Siguiente", () => Next());
-            Item("Anterior", () => Previous());
+            _play = Item(Lang.T("Reproducir / Pausar", "Play / Pause"), () => PlayPause());
+            Item(Lang.T("Siguiente", "Next"), () => Next());
+            Item(Lang.T("Anterior", "Previous"), () => Previous());
             _menu.Items.Add(new ToolStripSeparator());
-            _toggle = Item("Ocultar CreaIsland", () => ToggleIsland());
+            _toggle = Item(Lang.T("Ocultar CreaIsland", "Hide CreaIsland"), () => ToggleIsland());
             _top = Item("", () => ToggleAlwaysVisible());
-            var size = Item("Tama\u00F1o de la isla", null);
+            var size = Item(Lang.T("Tamaño de la isla", "Island size"), null);
             size.DropDown.BackColor = Back;
             size.DropDown.ForeColor = Color.White;
-            AddSize(size, "Compacto (85%)", 0.85);
+            AddSize(size, Lang.T("Compacto (85%)", "Compact (85%)"), 0.85);
             AddSize(size, "Normal (100%)", 1.0);
-            AddSize(size, "Grande (115%)", 1.15);
-            AddSize(size, "Extra Grande (130%)", 1.30);
-            Item("Centrar arriba", () => Center());
-            Item("Actualizar cuotas IA ahora", () => RefreshAi());
-            Item("Conectar uso de Claude en vivo", () => ConnectClaude());
+            AddSize(size, Lang.T("Grande (115%)", "Large (115%)"), 1.15);
+            AddSize(size, Lang.T("Extra grande (130%)", "Extra large (130%)"), 1.30);
+            Item(Lang.T("Centrar arriba", "Center at top"), () => Center());
+            Item(Lang.T("Actualizar cuotas de IA ahora", "Refresh AI usage now"), () => RefreshAi());
+            Item(Lang.T("Conectar uso de Claude en vivo", "Connect live Claude usage"), () => ConnectClaude());
             _onlineArt = Item("", () => ToggleOnlineArt());
             _menu.Items.Add(new ToolStripSeparator());
-            Item("Salir", () => Exit());
+            Item(Lang.T("Salir", "Exit"), () => Exit());
 
             _tray.ContextMenuStrip = _menu;
             _tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ToggleIsland(); };
@@ -75,20 +75,20 @@ namespace CreaIsland.UI
             _tray.Icon = playing ? _playing : _paused;
             if (title == null)
             {
-                _track.Text = "Sin reproduccion";
-                _play.Text = "Play / Pausa";
-                _tray.Text = "CreaIsland \u2014 Sin reproduccion";
+                _track.Text = Lang.T("Sin reproducción", "Nothing playing");
+                _play.Text = Lang.T("Reproducir / Pausar", "Play / Pause");
+                _tray.Text = "CreaIsland \u2014 " + Lang.T("Sin reproducción", "Nothing playing");
                 return;
             }
             _track.Text = Truncate(title + " \u2014 " + artist, 48).Replace("&", "&&");
-            _play.Text = playing ? "Pausar" : "Reproducir";
+            _play.Text = playing ? Lang.T("Pausar", "Pause") : Lang.T("Reproducir", "Play");
             _tray.Text = Truncate("CreaIsland: " + title + " - " + artist, 63);
         }
 
         public void SetAiSummary(string text) { _ai.Text = text; }
-        public void SetHidden(bool hidden) { _toggle.Text = hidden ? "Mostrar CreaIsland" : "Ocultar CreaIsland"; }
+        public void SetHidden(bool hidden) { _toggle.Text = hidden ? Lang.T("Mostrar CreaIsland", "Show CreaIsland") : Lang.T("Ocultar CreaIsland", "Hide CreaIsland"); }
         public void SetAlwaysVisible(string label, bool on) { _top.Text = label; _top.Checked = on; }
-        public void SetOnlineArt(bool on) { _onlineArt.Text = "Caratulas de internet: " + (on ? "Activado" : "Desactivado"); }
+        public void SetOnlineArt(bool on) { _onlineArt.Text = on ? Lang.T("Carátulas de internet: activado", "Online album art: on") : Lang.T("Carátulas de internet: desactivado", "Online album art: off"); }
         public void SetScale(double scale) { foreach (var i in _sizes) i.Checked = Math.Abs((double)i.Tag - scale) < 0.01; }
 
         internal static string Truncate(string text, int max)

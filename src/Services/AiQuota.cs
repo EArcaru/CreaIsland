@@ -24,7 +24,7 @@ namespace CreaIsland.Services
         public int? Percent;
         /// <summary>El dato tiene mas de media hora: se muestra como aproximado.</summary>
         public bool Stale;
-        public string Source = "Sin sesion";
+        public string Source = Lang.T("Sin sesión", "Signed out");
         /// <summary>Mensaje cuando no hay ventanas que mostrar.</summary>
         public string Detail = "";
         /// <summary>Antiguedad del dato y como tenerlo al dia.</summary>
@@ -36,8 +36,8 @@ namespace CreaIsland.Services
 
     internal sealed class AiState
     {
-        public QuotaState Gemini = new QuotaState { Source = "Gemini", Detail = "Antigravity inactivo" };
-        public QuotaState Claude = new QuotaState { Source = "Claude", Detail = "Claude inactivo" };
+        public QuotaState Gemini = new QuotaState { Source = "Gemini", Detail = Lang.T("Antigravity inactivo", "Antigravity not running") };
+        public QuotaState Claude = new QuotaState { Source = "Claude", Detail = Lang.T("Claude inactivo", "Claude not running") };
         public string UpdatedAt = "--:--";
     }
 
@@ -52,7 +52,7 @@ namespace CreaIsland.Services
         {
             int pct = (int)Math.Max(0, Math.Min(100, Math.Round(remainingPct)));
             string reset = AiQuotaReader.FormatReset(resetIso, DateTimeOffset.Now);
-            Insert(new QuotaWindow { Label = label, Pct = pct, Reset = reset.Length == 0 || reset == "pronto" ? reset : "en " + reset });
+            Insert(new QuotaWindow { Label = label, Pct = pct, Reset = reset.Length == 0 || reset == AiQuotaReader.Soon ? reset : Lang.T("en ", "in ") + reset });
             if (label == "5h") _fiveHour = pct;
             if (pct < _min) _min = pct;
         }
@@ -112,13 +112,15 @@ namespace CreaIsland.Services
             };
         }
 
+        internal static string Soon { get { return Lang.T("pronto", "soon"); } }
+
         public static string FormatReset(string iso, DateTimeOffset now)
         {
             DateTimeOffset dt;
             if (string.IsNullOrWhiteSpace(iso) || !DateTimeOffset.TryParse(iso,
                 System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out dt)) return "";
             TimeSpan diff = dt - now;
-            if (diff.TotalMinutes <= 1) return "pronto";
+            if (diff.TotalMinutes <= 1) return Soon;
             if (diff.TotalHours < 24) return (int)diff.TotalHours + "h " + diff.Minutes + "m";
             return (int)diff.TotalDays + "d " + diff.Hours + "h";
         }
@@ -127,13 +129,13 @@ namespace CreaIsland.Services
 
         private static async Task<QuotaState> ReadGeminiAsync()
         {
-            var result = new QuotaState { Detail = "Antigravity inactivo" };
+            var result = new QuotaState { Detail = Lang.T("Antigravity inactivo", "Antigravity not running") };
             bool running = IsRunning("Antigravity");
             if (running)
             {
                 result.Visible = true;
                 result.Source = "Antigravity";
-                result.Detail = "Consultando cuota...";
+                result.Detail = Lang.T("Consultando cuota...", "Checking usage...");
             }
 
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -251,12 +253,12 @@ namespace CreaIsland.Services
                 if (week) sum.Add("7d", 100.0 - WeekUsed.Value, WeekReset);
                 if (!sum.ApplyTo(state, Source))
                 {
-                    state.Detail = "Sin datos recientes de uso";
+                    state.Detail = Lang.T("Sin datos recientes de uso", "No recent usage data");
                     return;
                 }
                 if (FiveUsed != null && !five) state.Percent = null;
                 state.Stale = age > TimeSpan.FromMinutes(30);
-                if (state.Stale) state.Note = "hace " + Age(age);
+                if (state.Stale) state.Note = string.Format(Lang.T("hace {0}", "{0} ago"), Age(age));
             }
 
             private static bool Passed(string iso, DateTimeOffset now)
@@ -267,7 +269,7 @@ namespace CreaIsland.Services
 
             private static string Age(TimeSpan t)
             {
-                return t.TotalMinutes < 60 ? (int)t.TotalMinutes + " min" : t.TotalHours < 48 ? (int)t.TotalHours + " h" : (int)t.TotalDays + " dias";
+                return t.TotalMinutes < 60 ? (int)t.TotalMinutes + " min" : t.TotalHours < 48 ? (int)t.TotalHours + " h" : (int)t.TotalDays + Lang.T(" días", " days");
             }
         }
 
@@ -279,7 +281,7 @@ namespace CreaIsland.Services
 
         private static QuotaState ReadClaude()
         {
-            var result = new QuotaState { Detail = "Claude inactivo" };
+            var result = new QuotaState { Detail = Lang.T("Claude inactivo", "Claude not running") };
             if (!IsRunning("claude")) return result;
             result.Visible = true;
             result.Source = "Claude";
@@ -301,10 +303,10 @@ namespace CreaIsland.Services
             }
 
             DateTimeOffset now = DateTimeOffset.Now;
-            if (best == null) result.Detail = "Sin datos de uso todavia";
+            if (best == null) result.Detail = Lang.T("Sin datos de uso todavía", "No usage data yet");
             else best.ApplyTo(result, now);
             if (result.Stale || best == null)
-                result.Help = "Haz clic para conectar Claude y ver el uso en vivo.\nEstado: " + _apiStatus;
+                result.Help = Lang.T("Haz clic para conectar Claude y ver el uso en vivo.\nEstado: ", "Click to connect Claude and see live usage.\nStatus: ") + _apiStatus;
             string trace = "Claude: api=" + _apiStatus + "; dato=" + (best == null ? "ninguno" : best.Source + " de las " + best.At.ToLocalTime().ToString("dd/MM HH:mm"));
             if (trace != _lastTrace) { _lastTrace = trace; Log.Trace(trace); }
             return result;
@@ -313,12 +315,12 @@ namespace CreaIsland.Services
         // Claude Code consulta el uso y renueva su propia sesion. La isla nunca lee ni envia sus credenciales.
         private static void ReadWithCli()
         {
-            if (!File.Exists(CredentialsFile())) { _apiStatus = "sin sesion de Claude Code"; _claudeNext = DateTimeOffset.MinValue; return; }
+            if (!File.Exists(CredentialsFile())) { _apiStatus = Lang.T("sin sesión de Claude Code", "not signed in to Claude Code"); _claudeNext = DateTimeOffset.MinValue; return; }
             DateTimeOffset now = DateTimeOffset.UtcNow;
             if (GameActive || now < _claudeNext) return;
             _claudeNext = now.AddMinutes(5);
             ClaudeReading r = ClaudeCli.ReadUsage();
-            _apiStatus = r == null ? "Claude Code no dio el uso" : "claude /usage";
+            _apiStatus = r == null ? Lang.T("Claude Code no dio el uso", "Claude Code returned no usage") : "claude /usage";
             if (r != null) _claudeLive = r;
         }
 

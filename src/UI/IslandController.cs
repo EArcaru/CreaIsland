@@ -49,8 +49,8 @@ namespace CreaIsland.UI
         public IslandController(IMediaService media)
         {
             _media = media;
-            using (var xaml = Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml"))
-                _window = (Window)XamlReader.Load(xaml);
+            using (var xaml = new System.IO.StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("Island.xaml")))
+                _window = (Window)XamlReader.Parse(Lang.Resolve(xaml.ReadToEnd()));
             _pill = Find<Border>("PillBorder");
             _rootScale = Find<ScaleTransform>("RootScale");
             _pillScale = Find<ScaleTransform>("PillScale");
@@ -200,7 +200,7 @@ namespace CreaIsland.UI
         private void SetAlwaysVisible(bool on, bool persist)
         {
             _config.AlwaysVisible = on;
-            string label = on ? "\u2713 Siempre visible (Fijo): Activado" : "Siempre visible (Fijo): Desactivado";
+            string label = on ? Lang.T("\u2713 Siempre visible: activado", "\u2713 Always visible: on") : Lang.T("Siempre visible: desactivado", "Always visible: off");
             _tray.SetAlwaysVisible(label, on);
             _ctxAlwaysVisible.Header = label;
             _ctxAlwaysVisible.IsChecked = on;

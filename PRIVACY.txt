@@ -1,0 +1,30 @@
+﻿CREAISLAND PRIVACY POLICY
+
+CreaIsland has no servers of its own, no ads and no usage tracking. Its author receives no data from you.
+
+It only connects to the internet in these cases:
+
+1. ALBUM ART (can be turned off)
+If a music app does not provide the cover of a song, the artist and title are sent to the iTunes search (itunes.apple.com, by Apple). Titles of browser videos are never sent. You can turn it off during setup or later in the tray menu: "Online album art".
+
+2. CLAUDE USAGE (only if you use Claude)
+With Claude open and signed in to Claude Code, CreaIsland asks Claude Code for your usage percentage, and Claude Code is the one that contacts Anthropic. To stop using it, sign out with: claude auth logout
+
+3. GEMINI USAGE (only if you use Antigravity)
+Usage is requested from the Antigravity app itself, inside your computer.
+
+4. OPTIONAL COMPONENTS
+If you agree to install PawnIO or Claude Code, Windows downloads them with winget.
+
+CreaIsland does not read, store or send your passwords or your Claude or Google sessions.
+
+ON YOUR COMPUTER
+Your preferences and error logs are kept in %LOCALAPPDATA%\CreaIsland. They never leave your computer and are deleted when you uninstall.
+
+CHANGES MADE BY SETUP
+- Copies the app to Program Files.
+- Creates a scheduled task that opens it when you sign in, with administrator permissions, needed to read temperatures and FPS.
+- If you choose so, creates a desktop icon.
+- If you choose so, installs PawnIO, a signed driver used to read the CPU temperature.
+
+Service policies: apple.com/legal/privacy, anthropic.com/legal/privacy and policies.google.com/privacy

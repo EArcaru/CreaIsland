@@ -20,6 +20,7 @@ namespace CreaIsland.Tests
         [STAThread]
         private static int Main(string[] args)
         {
+            Lang.Spanish = Environment.GetEnvironmentVariable("CREAISLAND_IDIOMA") != "en"; // las comprobaciones esperan textos en espanol
             if (args.Length == 7 && args[0] == "ventana") return FullscreenChecks.Window(args);
             if (args.Length >= 1 && args[0] == "cli") // consulta real al Claude Code instalado
             {
@@ -61,6 +62,20 @@ namespace CreaIsland.Tests
 
     internal static class Checks
     {
+        public static void Languages()
+        {
+            TestMain.Eq("x Siguiente y", Lang.Resolve("x @{Siguiente|Next} y"), "Interfaz en espanol");
+            Lang.Spanish = false;
+            try
+            {
+                TestMain.Eq("x Next y", Lang.Resolve("x @{Siguiente|Next} y"), "Interfaz en ingles");
+                QuotaState q = Usage("Current session: 13% used - resets 4:10pm");
+                TestMain.Eq("5h 87 soon", Rows(q), "Renovacion en ingles");
+                TestMain.Eq("2 h ago", Claude(new AiQuotaReader.ClaudeReading { At = Now.AddHours(-2), FiveUsed = 1 }).Note, "Antiguedad en ingles");
+            }
+            finally { Lang.Spanish = true; }
+        }
+
         private static QuotaState Apply(QuotaSummary s) { var q = new QuotaState(); s.ApplyTo(q, "x"); return q; }
 
         private static readonly DateTimeOffset Now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);

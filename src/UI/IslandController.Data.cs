@@ -233,7 +233,7 @@ namespace CreaIsland.UI
             {
                 string exe = ClaudeCli.Find();
                 if (exe == null && System.Windows.Forms.MessageBox.Show(
-                    "Para ver el uso de Claude en vivo hace falta Claude Code, el programa oficial de Anthropic.\n\n\u00BFInstalarlo ahora con winget e iniciar sesion?",
+                    Lang.T("Para ver el uso de Claude en vivo hace falta Claude Code, el programa oficial de Anthropic.\n\n¿Instalarlo ahora con winget e iniciar sesión?", "Live Claude usage needs Claude Code, the official Anthropic app.\n\nInstall it now with winget and sign in?"),
                     "CreaIsland", System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Question) != System.Windows.Forms.DialogResult.Yes) return;
                 if (exe == null) exe = await System.Threading.Tasks.Task.Run(() => ClaudeCli.Install());
                 if (exe == null) throw new System.IO.FileNotFoundException("Claude Code no quedo instalado");
@@ -242,7 +242,7 @@ namespace CreaIsland.UI
             catch (Exception ex)
             {
                 Log.Once("Claude.Connect", ex);
-                System.Windows.Forms.MessageBox.Show("No se pudo abrir el inicio de sesion.\nAbre una terminal y ejecuta: claude auth login", "CreaIsland");
+                System.Windows.Forms.MessageBox.Show(Lang.T("No se pudo abrir el inicio de sesión.\nAbre una terminal y ejecuta: claude auth login", "Could not open the sign-in.\nOpen a terminal and run: claude auth login"), "CreaIsland");
             }
             finally { _connecting = false; }
         }
@@ -276,7 +276,7 @@ namespace CreaIsland.UI
             var parts = new List<string>();
             if (gem) parts.Add("Gemini " + _cGemPct.Text);
             if (cld) parts.Add("Claude " + _cCldPct.Text);
-            _tray.SetAiSummary(parts.Count == 0 ? "IA: Inactiva (bajo demanda)" : "IA: " + string.Join(" | ", parts) + " (" + _ai.UpdatedAt + ")");
+            _tray.SetAiSummary(parts.Count == 0 ? Lang.T("IA: inactiva", "AI: inactive") : Lang.T("IA: ", "AI: ") + string.Join(" | ", parts) + " (" + _ai.UpdatedAt + ")");
             UpdateExpandedHeight();
         }
 
@@ -293,12 +293,12 @@ namespace CreaIsland.UI
                 card.Rows[i].Visibility = Show(i < count);
                 if (i >= count) continue;
                 QuotaWindow w = q.Windows[i];
-                card.Labels[i].Text = w.Label == "5h" ? "5 horas" : w.Label == "7d" ? "Semana" : w.Label;
-                card.Resets[i].Text = w.Reset.Length == 0 ? "" : "renueva " + w.Reset;
-                card.Gauges[i].Set(w.Pct, w.Pct == null ? "--" : about + w.Pct + "% libre", fallback);
+                card.Labels[i].Text = w.Label == "5h" ? Lang.T("5 horas", "5 hours") : w.Label == "7d" ? Lang.T("Semana", "Week") : w.Label;
+                card.Resets[i].Text = w.Reset.Length == 0 ? "" : Lang.T("renueva ", "renews ") + w.Reset;
+                card.Gauges[i].Set(w.Pct, w.Pct == null ? "--" : about + w.Pct + Lang.T("% libre", "% left"), fallback);
                 if (w.Pct != null) card.Gauges[i].Bar.Background = q.Stale ? Palette.Muted : Palette.Energy(w.Pct.Value, high);
             }
-            card.Note.Text = q.Help.Length == 0 ? q.Note : q.Note + (q.Note.Length > 0 ? " \u00B7 " : "") + "Conectar";
+            card.Note.Text = q.Help.Length == 0 ? q.Note : q.Note + (q.Note.Length > 0 ? " \u00B7 " : "") + Lang.T("Conectar", "Connect");
             card.Card.Cursor = q.Help.Length == 0 ? null : System.Windows.Input.Cursors.Hand;
             card.Meta.Text = q.Detail;
             card.Meta.Visibility = Show(count == 0);
@@ -318,7 +318,7 @@ namespace CreaIsland.UI
                 _cBtPct.Text = min + "%";
                 _cBtPct.Foreground = _btIcon.Stroke = BatteryBrush(min);
                 _btPill.BorderBrush = min < 10 ? Palette.RedBorder : min < 20 ? Palette.AmberBorder : Palette.NormalBorder;
-                _btCountText.Text = _btCount == 1 ? "1 conectado" : _btCount + " conectados";
+                _btCountText.Text = _btCount == 1 ? Lang.T("1 conectado", "1 connected") : _btCount + Lang.T(" conectados", " connected");
                 for (int i = 0; i < _btCount; i++) _btList.Children.Add(BatteryRow(devices[i], i == _btCount - 1));
             }
             UpdateExpandedHeight();

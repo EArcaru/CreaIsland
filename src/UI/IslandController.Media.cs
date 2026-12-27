@@ -188,11 +188,11 @@ namespace CreaIsland.UI
 
             if (!snap.HasSession)
             {
-                _cTitle.Text = "Sin reproduccion";
+                _cTitle.Text = Lang.T("Sin reproducción", "Nothing playing");
                 _cArtist.Text = "Spotify / YouTube Music";
-                _dTitle.Text = "Sin reproduccion activa";
-                _dSub.Text = "Abre Spotify o YouTube Music en Edge/Chrome";
-                _sourceText.Text = "EN ESPERA";
+                _dTitle.Text = Lang.T("Sin reproducción activa", "Nothing playing");
+                _dSub.Text = Lang.T("Abre Spotify o YouTube Music en Edge/Chrome", "Open Spotify, or YouTube Music in Edge/Chrome");
+                _sourceText.Text = Lang.T("EN ESPERA", "IDLE");
                 _tray.SetTrack(null, null, false);
                 return;
             }
@@ -200,7 +200,7 @@ namespace CreaIsland.UI
             _cTitle.Text = _dTitle.Text = snap.Title;
             _cArtist.Text = snap.Artist;
             _dSub.Text = snap.Album.Length > 0 ? snap.Artist + " \u2022 " + snap.Album : snap.Artist;
-            _sourceText.Text = snap.Source.ToUpperInvariant() + " \u2022 " + (snap.IsPlaying ? "PLAY" : "PAUSA");
+            _sourceText.Text = snap.Source.ToUpperInvariant() + " \u2022 " + (snap.IsPlaying ? "PLAY" : Lang.T("PAUSA", "PAUSED"));
             if (!sameTrack || snap.IsPlaying != old.IsPlaying) _tray.SetTrack(snap.Title, snap.Artist, snap.IsPlaying);
         }
 
@@ -285,7 +285,7 @@ namespace CreaIsland.UI
             {
                 _btnLoop[i].Foreground = on ? Palette.LoopOn : Palette.LoopOff;
                 _btnLoop[i].Background = on ? Palette.LoopOnBack : Brushes.Transparent;
-                _btnLoop[i].ToolTip = "Bucle: " + (mode == 3 ? "Infinito" : mode == 2 ? "Repetir 2 veces" : on ? "Repetir 1 vez" : "Apagado");
+                _btnLoop[i].ToolTip = Lang.T("Repetir: ", "Repeat: ") + (mode == 3 ? Lang.T("siempre", "always") : mode == 2 ? Lang.T("2 veces", "twice") : on ? Lang.T("1 vez", "once") : Lang.T("no", "off"));
                 _loopCount[i].Text = mode == 3 ? "\u221E" : mode.ToString();
                 _loopCount[i].Visibility = Show(on);
             }

@@ -72,7 +72,7 @@ namespace CreaIsland.Services
 
         internal static string CleanName(string raw)
         {
-            if (string.IsNullOrWhiteSpace(raw)) return "Dispositivo Bluetooth";
+            if (string.IsNullOrWhiteSpace(raw)) return Lang.T("Dispositivo Bluetooth", "Bluetooth device");
             string s = Regex.Replace(raw, @"\s*(Hands-Free\s*AG\s*Audio|Hands-Free\s*AG|Hands-Free|Stereo|Transporte\s*AVRCP|Avrcp\s*Transport|Battery\s*Service|GATT\s*Service)$", "", RegexOptions.IgnoreCase).Trim();
             s = Regex.Replace(s, "^LE_", "", RegexOptions.IgnoreCase).Trim();
             return s.Length > 0 ? s : raw.Trim();

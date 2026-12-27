@@ -156,13 +156,13 @@
                 ClipToBounds="True">
             <Border.ContextMenu>
                 <ContextMenu x:Name="IslandContextMenu" HasDropShadow="True">
-                    <MenuItem x:Name="CtxAlwaysVisible" Header="Siempre visible (Fijo): Desactivado" IsCheckable="True" IsChecked="False"/>
+                    <MenuItem x:Name="CtxAlwaysVisible" Header="@{Siempre visible: desactivado|Always visible: off}" IsCheckable="True" IsChecked="False"/>
                     <Separator Margin="8,4">
                         <Separator.Template><ControlTemplate TargetType="Separator"><Border Height="1" Background="#1FFFFFFF"/></ControlTemplate></Separator.Template>
                     </Separator>
-                    <MenuItem x:Name="CtxCenter" Header="Centrar arriba"/>
-                    <MenuItem x:Name="CtxHide" Header="Ocultar CreaIsland"/>
-                    <MenuItem x:Name="CtxExit" Header="Salir"/>
+                    <MenuItem x:Name="CtxCenter" Header="@{Centrar arriba|Center at top}"/>
+                    <MenuItem x:Name="CtxHide" Header="@{Ocultar CreaIsland|Hide CreaIsland}"/>
+                    <MenuItem x:Name="CtxExit" Header="@{Salir|Exit}"/>
                 </ContextMenu>
             </Border.ContextMenu>
             <Border.RenderTransform>
@@ -216,22 +216,22 @@
 
                         <!-- Titulo / Artista compacto (unica columna flexible) -->
                         <StackPanel x:Name="CompactTitleBox" Grid.Column="1" VerticalAlignment="Center" Margin="6,0,5,0" Width="124">
-                            <TextBlock x:Name="CompactTitle" Text="Sin reproduccion" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="11.5" LineHeight="13" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="CompactTitle" Text="@{Sin reproducción|Nothing playing}" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="11.5" LineHeight="13" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                             <TextBlock x:Name="CompactArtist" Text="Spotify / YouTube Music" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="10" LineHeight="11.5" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
 
                         <!-- Ecualizador + controles (con el panel abierto pasan a la tarjeta de musica) -->
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                            <StackPanel x:Name="Equalizer" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,5,0" ToolTip="Reproduciendo">
+                            <StackPanel x:Name="Equalizer" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,5,0" ToolTip="@{Reproduciendo|Playing}">
                                 <Border x:Name="Eq1" Style="{StaticResource EqBar}"/>
                                 <Border x:Name="Eq2" Style="{StaticResource EqBar}"/>
                                 <Border x:Name="Eq3" Style="{StaticResource EqBar}"/>
                             </StackPanel>
                             <StackPanel x:Name="CompactControls" Orientation="Horizontal">
-                                <Button x:Name="CompactBtnPrev" Style="{StaticResource MediaBtn}" ToolTip="Anterior"><Path Style="{StaticResource Icon}" Data="M 12.3,4 L 12.3,12 L 6,8 Z M 3.7,4 L 3.7,12"/></Button>
-                                        <Button x:Name="CompactBtnPlay" Style="{StaticResource MediaBtn}" Width="24" Height="24" Margin="1,0" Foreground="#FFFFFF" ToolTip="Reproducir / Pausar"><Path x:Name="CompactPlayIcon" Style="{StaticResource Icon}"/></Button>
-                                        <Button x:Name="CompactBtnNext" Style="{StaticResource MediaBtn}" ToolTip="Siguiente"><Path Style="{StaticResource Icon}" Data="M 3.7,4 L 3.7,12 L 10,8 Z M 12.3,4 L 12.3,12"/></Button>
-                                        <Button x:Name="CompactBtnLoop" Style="{StaticResource MediaBtn}" Width="Auto" MinWidth="22" Margin="1,0,0,0" Foreground="#71717A" ToolTip="Bucle: Apagado">
+                                <Button x:Name="CompactBtnPrev" Style="{StaticResource MediaBtn}" ToolTip="@{Anterior|Previous}"><Path Style="{StaticResource Icon}" Data="M 12.3,4 L 12.3,12 L 6,8 Z M 3.7,4 L 3.7,12"/></Button>
+                                        <Button x:Name="CompactBtnPlay" Style="{StaticResource MediaBtn}" Width="24" Height="24" Margin="1,0" Foreground="#FFFFFF" ToolTip="@{Reproducir / Pausar|Play / Pause}"><Path x:Name="CompactPlayIcon" Style="{StaticResource Icon}"/></Button>
+                                        <Button x:Name="CompactBtnNext" Style="{StaticResource MediaBtn}" ToolTip="@{Siguiente|Next}"><Path Style="{StaticResource Icon}" Data="M 3.7,4 L 3.7,12 L 10,8 Z M 12.3,4 L 12.3,12"/></Button>
+                                        <Button x:Name="CompactBtnLoop" Style="{StaticResource MediaBtn}" Width="Auto" MinWidth="22" Margin="1,0,0,0" Foreground="#71717A" ToolTip="@{Repetir: no|Repeat: off}">
                                             <StackPanel Orientation="Horizontal" Margin="5,0">
                                                 <Path Width="13" Height="12" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M 1,6 L 1,5 C 1,3.5 2,2.5 3.5,2.5 L 12,2.5 M 10,0.5 L 12,2.5 L 10,4.5 M 13,7 L 13,8 C 13,9.5 12,10.5 10.5,10.5 L 2,10.5 M 4,8.5 L 2,10.5 L 4,12.5"/>
                                                 <TextBlock x:Name="CompactLoopCount" FontSize="9.5" FontWeight="SemiBold" FontFamily="Segoe UI" Margin="3,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
@@ -374,10 +374,10 @@
                                         <TextBlock x:Name="DetailDurText" Grid.Column="2" Foreground="#A1A1AA" FontFamily="Segoe UI Variable Small, Segoe UI" FontSize="9.5" VerticalAlignment="Center"/>
                                     </Grid>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,3,0,0">
-                                        <Button x:Name="BtnPrev" Style="{StaticResource MediaBtn}" ToolTip="Anterior"><Path Style="{StaticResource Icon}" Data="M 12.3,4 L 12.3,12 L 6,8 Z M 3.7,4 L 3.7,12"/></Button>
-                                        <Button x:Name="BtnPlay" Style="{StaticResource PlayBtn}" Margin="6,0" ToolTip="Reproducir / Pausar"><Path x:Name="PlayIcon" Style="{StaticResource Icon}"/></Button>
-                                        <Button x:Name="BtnNext" Style="{StaticResource MediaBtn}" ToolTip="Siguiente"><Path Style="{StaticResource Icon}" Data="M 3.7,4 L 3.7,12 L 10,8 Z M 12.3,4 L 12.3,12"/></Button>
-                                        <Button x:Name="BtnLoop" Style="{StaticResource MediaBtn}" Width="Auto" MinWidth="22" Margin="1,0,0,0" Foreground="#71717A" ToolTip="Bucle: Apagado">
+                                        <Button x:Name="BtnPrev" Style="{StaticResource MediaBtn}" ToolTip="@{Anterior|Previous}"><Path Style="{StaticResource Icon}" Data="M 12.3,4 L 12.3,12 L 6,8 Z M 3.7,4 L 3.7,12"/></Button>
+                                        <Button x:Name="BtnPlay" Style="{StaticResource PlayBtn}" Margin="6,0" ToolTip="@{Reproducir / Pausar|Play / Pause}"><Path x:Name="PlayIcon" Style="{StaticResource Icon}"/></Button>
+                                        <Button x:Name="BtnNext" Style="{StaticResource MediaBtn}" ToolTip="@{Siguiente|Next}"><Path Style="{StaticResource Icon}" Data="M 3.7,4 L 3.7,12 L 10,8 Z M 12.3,4 L 12.3,12"/></Button>
+                                        <Button x:Name="BtnLoop" Style="{StaticResource MediaBtn}" Width="Auto" MinWidth="22" Margin="1,0,0,0" Foreground="#71717A" ToolTip="@{Repetir: no|Repeat: off}">
                                             <StackPanel Orientation="Horizontal" Margin="5,0">
                                                 <Path Width="13" Height="12" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M 1,6 L 1,5 C 1,3.5 2,2.5 3.5,2.5 L 12,2.5 M 10,0.5 L 12,2.5 L 10,4.5 M 13,7 L 13,8 C 13,9.5 12,10.5 10.5,10.5 L 2,10.5 M 4,8.5 L 2,10.5 L 4,12.5"/>
                                                 <TextBlock x:Name="LoopCount" FontSize="9.5" FontWeight="SemiBold" FontFamily="Segoe UI" Margin="3,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
@@ -545,7 +545,7 @@
                         <Border x:Name="DetailBtCard" Visibility="Collapsed" Margin="0,7,0,0" Style="{StaticResource Card}">
                             <StackPanel>
                                 <Grid Margin="0,0,0,5">
-                                    <TextBlock Text="Dispositivos" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="10.5" HorizontalAlignment="Left"/>
+                                    <TextBlock Text="@{Dispositivos|Devices}" Foreground="#F8FAFC" FontFamily="Segoe UI Variable Text, Segoe UI" FontWeight="SemiBold" FontSize="10.5" HorizontalAlignment="Left"/>
                                     <TextBlock x:Name="DetailBtCount" Text="" Foreground="#9CA3AF" FontFamily="Segoe UI Variable Small, Segoe UI" FontWeight="SemiBold" FontSize="9.5" HorizontalAlignment="Right"/>
                                 </Grid>
                                 <StackPanel x:Name="DetailBtList" Orientation="Vertical"/>

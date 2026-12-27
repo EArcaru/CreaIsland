@@ -112,14 +112,14 @@ namespace CreaIsland.Services
         /// <summary>Instala Claude Code con winget en una consola visible y espera a que termine. Devuelve su ruta, o null.</summary>
         public static string Install()
         {
-            UserProcess.Run(Shell("/c", "title Instalando Claude Code & winget install --id Anthropic.ClaudeCode --exact"), Home, true, 20 * 60000);
+            UserProcess.Run(Shell("/c", "title Claude Code & winget install --id Anthropic.ClaudeCode --exact"), Home, true, 20 * 60000);
             return Find();
         }
 
         /// <summary>Abre una consola con el inicio de sesion oficial.</summary>
         public static void OpenLogin(string exe)
         {
-            UserProcess.Run(Shell("/k", "title Conectar Claude con CreaIsland & \"" + exe + "\" auth login"), Home, true, 0);
+            UserProcess.Run(Shell("/k", "title Claude + CreaIsland & \"" + exe + "\" auth login"), Home, true, 0);
         }
 
         private static string Home { get { return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); } }
