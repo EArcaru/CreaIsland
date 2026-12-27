@@ -39,7 +39,9 @@ OutputBaseFilename=CreaIsland-Setup
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Tasks]
-Name: "caratulas"; Description: "Buscar en iTunes las carátulas que falten (envía artista y título)"; GroupDescription: "Privacidad:"
+; Al actualizar, la casilla empieza como el usuario la dejo en la bandeja.
+Name: "caratulas"; Description: "Buscar en iTunes las carátulas que falten (envía artista y título)"; GroupDescription: "Privacidad:"; Check: not ArtDisabled
+Name: "caratulasoff"; Description: "Buscar en iTunes las carátulas que falten (envía artista y título)"; GroupDescription: "Privacidad:"; Flags: unchecked; Check: ArtDisabled
 Name: "pawnio"; Description: "Instalar PawnIO, controlador firmado para leer la temperatura de la CPU"; GroupDescription: "Componente opcional (se descarga de internet):"; Check: not PawnIOInstalled
 
 [Files]
@@ -67,13 +69,11 @@ begin
   Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\PawnIO');
 end;
 
-// Al actualizar se respeta lo que el usuario ya habia elegido en la bandeja.
-procedure InitializeWizard;
+function ArtDisabled: Boolean;
 var
   Config: AnsiString;
 begin
-  if LoadStringFromFile(ExpandConstant('{localappdata}\CreaIsland\config.json'), Config) and (Pos('"OnlineArt":false', Config) > 0) then
-    WizardSelectTasks('!caratulas');
+  Result := LoadStringFromFile(ExpandConstant('{localappdata}\CreaIsland\config.json'), Config) and (Pos('"OnlineArt":false', Config) > 0);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -92,7 +92,7 @@ var
 begin
   if CurStep <> ssPostInstall then exit;
   // Sin elevar: las preferencias son del usuario, no del administrador que acepto el UAC.
-  if WizardIsTaskSelected('caratulas') then Params := '--caratulas=si' else Params := '--caratulas=no';
+  if WizardIsTaskSelected('caratulas or caratulasoff') then Params := '--caratulas=si' else Params := '--caratulas=no';
   ExecAsOriginalUser(ExpandConstant('{app}\CreaIsland.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
   Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\tools\instalar.ps1') + '" -Setup';
   if WizardIsTaskSelected('pawnio') then Params := Params + ' -PawnIO';
