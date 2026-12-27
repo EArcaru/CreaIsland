@@ -34,6 +34,15 @@ jobs:
           Copy-Item libs salida/pruebas -Recurse -Force
           & salida/pruebas/CreaIsland.Tests.exe
           exit $LASTEXITCODE
+      - name: Permiso de FPS de la version de la Store
+        shell: powershell
+        run: |
+          foreach ($i in 1, 2) { # la segunda vez el usuario ya esta en el grupo
+            $p = Start-Process salida/pruebas/CreaIsland.Tests.exe grupo -PassThru -Wait
+            if ($p.ExitCode -ne 0) { "FALLA permiso de FPS (codigo $($p.ExitCode))"; exit 1 }
+          }
+          if (-not (Get-LocalGroupMember -SID S-1-5-32-559 | Where-Object { $_.SID -eq [Security.Principal.WindowsIdentity]::GetCurrent().User })) { 'FALLA el usuario no quedo en el grupo'; exit 1 }
+          'OK    Permiso de FPS'
       - name: Instalar, actualizar y desinstalar
         shell: powershell
         run: |
@@ -72,6 +81,21 @@ jobs:
       - name: Instalar y abrir el paquete
         shell: powershell
         run: ./tests/msix.ps1
+      - name: Examen de certificacion de Windows
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: powershell
+        run: |
+          $kit = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
+          & $kit reset | Out-Null
+          & $kit test -appxpackagepath "$PWD\salida\prueba.msix" -reportoutputpath "$PWD\salida\msix-wack.xml" | Select-Object -Last 5
+          $r = [xml](Get-Content salida/msix-wack.xml)
+          "Certificacion: $($r.REPORT.OVERALL_RESULT)"
+          foreach ($t in $r.SelectNodes('//TEST')) {
+            $res = $t.RESULT.InnerText
+            if ($res -ne 'PASS') { "$res $($t.NAME) (opcional: $($t.OPTIONAL))"; $t.SelectNodes('MESSAGES/MESSAGE') | ForEach-Object { "    $($_.TEXT)" } }
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

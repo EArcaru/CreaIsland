@@ -44,6 +44,7 @@ namespace CreaIsland.Tests
                 CreaIsland.Native.UserProcess.OpenUrl(args[1]);
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "grupo") return CreaIsland.Native.StorePackage.AllowFps() ? 0 : 1; // permiso de FPS de la version de la Store
             if (args.Length == 1 && args[0] == "etw") // FPS por ETW con los permisos de quien lo ejecuta
             {
                 for (int i = 0; i < 6; i++)

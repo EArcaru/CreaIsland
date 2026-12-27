@@ -5,8 +5,8 @@ $script:mal = 0
 function Check($ok, $t) { if ($ok) { "OK    $t" } else { "FALLA $t"; $script:mal++ } }
 $xml = [xml](Get-Content "$Out\msix\AppxManifest.xml")
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $xml.Package.Identity.Publisher -CertStoreLocation Cert:\CurrentUser\My
-Export-Certificate $cert "$Out\prueba.cer" | Out-Null
-Import-Certificate "$Out\prueba.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+Export-Certificate -Cert $cert -FilePath "$Out\prueba.cer" | Out-Null
+Import-Certificate -FilePath "$Out\prueba.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
 Copy-Item "$Out\CreaIsland.msix" "$Out\prueba.msix" -Force
 $sign = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Select-Object -Last 1
 & $sign.FullName sign /fd SHA256 /sha1 $cert.Thumbprint "$Out\prueba.msix" | Out-Null
