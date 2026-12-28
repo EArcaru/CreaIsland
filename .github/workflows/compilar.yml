@@ -41,6 +41,8 @@ jobs:
             $env:CREAISLAND_IDIOMA = $i
             & salida/pruebas/CreaIsland.Tests.exe capturas "$PWD\salida\capturas\$i"
           }
+          $env:CREAISLAND_IDIOMA = 'es'; $env:CREAISLAND_ESCALA = '5'
+          & salida/pruebas/CreaIsland.Tests.exe capturas "$PWD\salida\capturas\video" | Tee-Object salida/capturas/video.log
       - name: Permiso de FPS de la version de la Store
         shell: powershell
         run: |

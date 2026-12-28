@@ -449,7 +449,13 @@ namespace CreaIsland.Tests
                 After(8, () => { data(null); shot("2"); Call(island, "Collapse"); FakeMedia.Store = 2; });
                 After(11, () => { data(144); });
                 After(11.8, () => { data(144); shot("3"); Call(island, "Expand"); });
-                After(14, () => { data(144); shot("4"); app.Shutdown(); });
+                After(14, () => { data(144); shot("4"); if (Zoom == 2) app.Shutdown(); else Call(island, "Collapse"); });
+                if (Zoom != 2) // para video: la segunda cancion tambien sin juego
+                {
+                    After(17, () => { data(null); });
+                    After(18, () => { data(null); shot("5"); Call(island, "Expand"); });
+                    After(20.5, () => { data(null); shot("6"); app.Shutdown(); });
+                }
                 app.Run();
             }
             return 0;
@@ -470,12 +476,24 @@ namespace CreaIsland.Tests
         private static void Set(object o, string field, object value) { typeof(IslandController).GetField(field, Any).SetValue(o, value); }
         private static object Call(object o, string method, params object[] args) { return typeof(IslandController).GetMethod(method, Any).Invoke(o, args); }
 
+        // CREAISLAND_ESCALA: pixeles por unidad; con mas de 2, sin ecualizador y con su sitio en el registro (el video lo anima).
+        private static readonly int Zoom = Environment.GetEnvironmentVariable("CREAISLAND_ESCALA") == "5" ? 5 : 2;
+
         private static void Save(IslandController island, string png)
         {
             var w = (Window)typeof(IslandController).GetField("_window", Any).GetValue(island);
             var root = (FrameworkElement)w.Content;
             w.UpdateLayout();
-            var bmp = new RenderTargetBitmap((int)(root.ActualWidth * 2) + 2, (int)(root.ActualHeight * 2) + 2, 192, 192, PixelFormats.Pbgra32);
+            if (Zoom != 2)
+                foreach (string n in new[] { "Eq1", "Eq2", "Eq3" })
+                {
+                    var b = (System.Windows.Controls.Border)typeof(IslandController).GetMethod("Find", Any).MakeGenericMethod(typeof(System.Windows.Controls.Border)).Invoke(island, new object[] { n });
+                    Point p = ((UIElement)b.Parent).TranslatePoint(new Point(), root);
+                    Vector o = VisualTreeHelper.GetOffset(b);
+                    Console.WriteLine("eq " + Path.GetFileName(png) + " " + n + " " + (p.X + o.X) + " " + (p.Y + o.Y) + " " + b.ActualWidth + " " + b.ActualHeight + " " + b.Background + " " + b.RenderTransformOrigin);
+                    b.Opacity = 0;
+                }
+            var bmp = new RenderTargetBitmap((int)(root.ActualWidth * Zoom) + 2, (int)(root.ActualHeight * Zoom) + 2, 96 * Zoom, 96 * Zoom, PixelFormats.Pbgra32);
             bmp.Render(root);
             var enc = new PngBitmapEncoder();
             enc.Frames.Add(BitmapFrame.Create(bmp));
