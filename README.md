@@ -24,7 +24,16 @@ CreaIsland intenta leer la temperatura del CPU automáticamente en 3 niveles sin
 Si el equipo no expone ningún sensor de CPU, CreaIsland oculta silenciosamente el dato de CPU y muestra únicamente GPU y velocidad de red.
 
 ## Instalación
-Descarga `CreaIsland-Setup.exe` de [Releases](https://github.com/EArcaru/CreaIsland/releases), ábrelo y sigue los pasos. Necesita permisos de administrador: la app se abre elevada para leer sensores, y por eso se instala en `C:\Program Files\CreaIsland`, que solo un administrador puede modificar.
+Es gratis de las dos formas. Instala solo una: no se abren las dos a la vez.
+
+| | [Microsoft Store](https://apps.microsoft.com/detail/9NM43ZCK0LF1) | [GitHub](https://github.com/EArcaru/CreaIsland/releases/latest) |
+|---|---|---|
+| Instalación | Un clic, sin aviso azul ni administrador | `CreaIsland-Setup.exe`, como administrador |
+| Actualizaciones | Automáticas | A mano |
+| FPS en juegos | Con un permiso de Windows, una sola vez | Sí |
+| Temperatura de CPU | Solo si la PC la ofrece o con LibreHardwareMonitor abierto | Completa, con el driver PawnIO |
+
+**Desde GitHub:** descarga `CreaIsland-Setup.exe` de [Releases](https://github.com/EArcaru/CreaIsland/releases), ábrelo y sigue los pasos. Necesita permisos de administrador: la app se abre elevada para leer sensores, y por eso se instala en `C:\Program Files\CreaIsland`, que solo un administrador puede modificar.
 
 Queda configurada para abrirse sola al iniciar sesión en Windows.
 

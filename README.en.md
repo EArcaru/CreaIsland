@@ -13,7 +13,16 @@ A native Dynamic Island for Windows 10 (1903 or later) and Windows 11, built wit
 - **English and Spanish**: follows the Windows language.
 
 ## Install
-Download `CreaIsland-Setup.exe` from [Releases](https://github.com/EArcaru/CreaIsland/releases) and follow the steps. It needs administrator permission because the app reads hardware sensors. It opens by itself when you sign in to Windows.
+Both are free. Install only one: they do not run at the same time.
+
+| | [Microsoft Store](https://apps.microsoft.com/detail/9NM43ZCK0LF1) | [GitHub](https://github.com/EArcaru/CreaIsland/releases/latest) |
+|---|---|---|
+| Setup | One click, no SmartScreen warning or administrator | `CreaIsland-Setup.exe`, as administrator |
+| Updates | Automatic | Manual |
+| FPS in games | With a one-time Windows permission | Yes |
+| CPU temperature | Only if the PC provides it or LibreHardwareMonitor is open | Full, with the PawnIO driver |
+
+**From GitHub:** download `CreaIsland-Setup.exe` from [Releases](https://github.com/EArcaru/CreaIsland/releases) and follow the steps. It needs administrator permission because the app reads hardware sensors. It opens by itself when you sign in to Windows.
 
 It is not signed yet, so Windows may show a blue SmartScreen warning: **More info → Run anyway**. Each release includes the SHA-256 of the installer.
 
