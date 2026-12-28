@@ -448,7 +448,20 @@ namespace CreaIsland.Tests
                 After(5.8, () => { data(null); shot("1"); Call(island, "Expand"); });
                 After(8, () => { data(null); shot("2"); Call(island, "Collapse"); FakeMedia.Store = 2; });
                 After(11, () => { data(144); });
-                After(11.8, () => { data(144); shot("3"); Call(island, "Expand"); });
+                After(11.8, () =>
+                {
+                    data(144);
+                    shot("3");
+                    if (Zoom != 2) // para video: valores que cambian en la barra
+                        foreach (var m in new[] { new[] { 27, 48, 74, 141 }, new[] { 31, 49, 78, 138 }, new[] { 29, 49, 76, 143 }, new[] { 34, 50, 81, 146 }, new[] { 30, 50, 79, 144 } })
+                        {
+                            Set(island, "_hw", new HwState { CpuPct = m[0], RamPct = m[1], GpuPct = m[2], Fps = m[3], RamUsedGb = 7.7, RamTotalGb = 16, NetDownBps = 5.2e6, NetUpBps = 3e5 });
+                            Call(island, "ShowHardware");
+                            shot("met" + m[3]);
+                        }
+                    data(144);
+                    Call(island, "Expand");
+                });
                 After(14, () => { data(144); shot("4"); if (Zoom == 2) app.Shutdown(); else Call(island, "Collapse"); });
                 if (Zoom != 2) // para video: la segunda cancion tambien sin juego
                 {
