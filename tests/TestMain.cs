@@ -454,7 +454,15 @@ namespace CreaIsland.Tests
                 {
                     After(17, () => { data(null); });
                     After(18, () => { data(null); shot("5"); Call(island, "Expand"); });
-                    After(20.5, () => { data(null); shot("6"); app.Shutdown(); });
+                    After(20.5, () => { data(null); shot("6"); Call(island, "Collapse"); });
+                    After(22, () => { FakeMedia.Store = 1; });
+                    After(24, () => { data(null); Call(island, "Expand"); });
+                    After(26.5, () =>
+                    {
+                        // volumen: los mismos avisos que saca la rueda del mouse
+                        for (int v = 38; v <= 50; v += 2) { data(null); Call(island, "ShowVolume", v, true); shot("vol" + v); }
+                        app.Shutdown();
+                    });
                 }
                 app.Run();
             }
